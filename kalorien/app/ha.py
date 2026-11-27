@@ -1,0 +1,83 @@
+"""Tageswerte als Sensoren an Home Assistant melden."""
+
+import datetime as dt
+import logging
+import re
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from . import db
+from .config import HA_API, OPTIONS, SUPERVISOR_TOKEN
+from .nutrition import compute_targets
+
+log = logging.getLogger("kalorien.ha")
+TZ = ZoneInfo("Europe/Berlin")
+
+
+def enabled():
+    return bool(SUPERVISOR_TOKEN) and OPTIONS.get("sensors", True)
+
+
+def _headers():
+    return {"Authorization": f"Bearer {SUPERVISOR_TOKEN}"}
+
+
+async def load_timezone():
+    global TZ
+    if not SUPERVISOR_TOKEN:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(f"{HA_API}/config", headers=_headers())
+            TZ = ZoneInfo(r.json()["time_zone"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("Zeitzone konnte nicht gelesen werden: %s", e)
+
+
+def today():
+    return dt.datetime.now(TZ).date().isoformat()
+
+
+def slug(name: str) -> str:
+    s = name.lower()
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        s = s.replace(a, b)
+    return re.sub(r"[^a-z0-9]+", "_", s).strip("_") or "user"
+
+
+async def push_user(user: dict):
+    if not enabled():
+        return
+    day = today()
+    t = db.day_totals(user["id"], day)
+    targets = compute_targets(user["profile"])["targets"]
+    who = user["display"] or user["name"]
+    base = f"sensor.kalorien_{slug(user['name'] or user['id'])}"
+    states = {
+        f"{base}_heute": (round(t["kcal"]), {
+            "unit_of_measurement": "kcal", "friendly_name": f"Kalorien heute ({who})",
+            "icon": "mdi:food-apple", "state_class": "measurement", "datum": day,
+            "ziel": targets["kcal"], **{k: t[k] for k in t if k != "kcal"},
+        }),
+        f"{base}_rest": (round(targets["kcal"] - t["kcal"]), {
+            "unit_of_measurement": "kcal", "friendly_name": f"Kalorien übrig ({who})",
+            "icon": "mdi:scale-balance", "state_class": "measurement",
+        }),
+        f"{base}_eiweiss": (round(t["protein"]), {
+            "unit_of_measurement": "g", "friendly_name": f"Eiweiß heute ({who})",
+            "icon": "mdi:food-steak", "state_class": "measurement", "ziel": targets["protein"],
+        }),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            for entity, (state, attrs) in states.items():
+                await c.post(f"{HA_API}/states/{entity}", headers=_headers(),
+                             json={"state": state, "attributes": attrs})
+    except Exception as e:  # noqa: BLE001
+        log.warning("Sensor-Update fehlgeschlagen: %s", e)
+
+
+async def push_all():
+    for u in db.all_users():
+        await push_user(u)

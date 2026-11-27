@@ -1,0 +1,177 @@
+"""Schätzung von Mengen und Nährwerten über die Google Gemini API."""
+
+import base64
+import os
+import json
+import logging
+import re
+
+import httpx
+
+from .config import OPTIONS
+
+log = logging.getLogger("kalorien.ai")
+API = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
+NUTRIENTS = ["kcal", "protein", "carbs", "fat", "fiber", "sugar"]
+
+_resolved_model: str | None = None
+
+
+class AIError(Exception):
+    pass
+
+
+SYSTEM = """Du bist ein erfahrener Ernährungsberater und schätzt Mahlzeiten für eine Kalorien-App.
+Aufgabe: Erkenne die Bestandteile der Mahlzeit, schätze für jeden Bestandteil die verzehrfertige Menge
+in Gramm (bzw. ml bei Getränken) und die Nährwerte FÜR GENAU DIESE MENGE.
+
+Regeln:
+- Die Beschreibung des Nutzers hat Vorrang vor dem Bild. Nutze das Bild vor allem für die Mengen.
+- Nutze Teller, Besteck, Hände und Verpackungen im Bild als Größenmaßstab. Ist eine Tellergröße
+  angegeben, nutze sie als Referenz.
+- Zubereitung:
+  * "selbst gekocht": übliche Haushaltsmengen an Öl/Butter beim Braten berücksichtigen.
+  * "fertigware": typische Werte entsprechender Produkte aus deutschen Supermärkten.
+  * "restaurant": eher großzügige Portionen und mehr Fett/Öl/Sahne als zu Hause.
+- Versteckte Kalorien (Bratfett, Dressing, Soßen, Butter auf Brot) als eigene Bestandteile aufführen,
+  wenn sie wahrscheinlich sind.
+- Lieber realistisch als zu niedrig schätzen. Keine Spannen, sondern einen besten Schätzwert.
+- Werte: kcal, protein, carbs (Kohlenhydrate), fat, fiber (Ballaststoffe), sugar (Zucker), alle in g außer kcal.
+- Namen kurz und auf Deutsch, z. B. "Spaghetti (gekocht)", "Tomatensoße", "Parmesan".
+- "dish" ist ein kurzer Name für die ganze Mahlzeit.
+- Wenn kein Essen erkennbar ist: items leer lassen und in "note" erklären.
+- "note": höchstens ein kurzer Satz, z. B. was unsicher ist. Sonst leer.
+"""
+
+SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "dish": {"type": "STRING"},
+        "confidence": {"type": "STRING", "enum": ["niedrig", "mittel", "hoch"]},
+        "note": {"type": "STRING"},
+        "items": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING"},
+                    "grams": {"type": "NUMBER"},
+                    **{n: {"type": "NUMBER"} for n in NUTRIENTS},
+                },
+                "required": ["name", "grams", *NUTRIENTS],
+            },
+        },
+    },
+    "required": ["dish", "items", "confidence"],
+}
+
+PREP_LABEL = {"selbst": "selbst gekocht", "fertig": "fertigware", "restaurant": "restaurant"}
+
+
+def _num(v):
+    try:
+        return max(0.0, round(float(v), 1))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _clean(data: dict) -> dict:
+    items = []
+    for it in data.get("items") or []:
+        name = str(it.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        item = {"name": name, "grams": _num(it.get("grams"))}
+        item.update({n: _num(it.get(n)) for n in NUTRIENTS})
+        items.append(item)
+    return {
+        "dish": str(data.get("dish") or "").strip()[:80] or (items[0]["name"] if items else "Mahlzeit"),
+        "confidence": data.get("confidence") if data.get("confidence") in ("niedrig", "mittel", "hoch") else "mittel",
+        "note": str(data.get("note") or "").strip()[:300],
+        "items": items,
+    }
+
+
+async def _pick_model(client: httpx.AsyncClient, key: str) -> str:
+    """Falls das eingestellte Modell nicht existiert: neuestes stabiles Flash-Modell suchen."""
+    r = await client.get(f"{API}/models", params={"pageSize": 1000}, headers={"x-goog-api-key": key})
+    r.raise_for_status()
+    best, best_v = None, -1.0
+    for m in r.json().get("models", []):
+        name = m.get("name", "").removeprefix("models/")
+        if "generateContent" not in m.get("supportedGenerationMethods", []):
+            continue
+        if not re.fullmatch(r"gemini-[\d.]+-flash", name):
+            continue
+        v = float(re.search(r"[\d.]+", name).group().rstrip(".") or 0)
+        if v > best_v:
+            best, best_v = name, v
+    if not best:
+        raise AIError("Kein passendes Gemini-Modell gefunden. Bitte Modell in den Add-on-Optionen setzen.")
+    log.info("Verwende Gemini-Modell %s", best)
+    return best
+
+
+async def analyze(image: bytes | None, mime: str, description: str, prep: str,
+                  plate: str, correction: str, previous: str) -> dict:
+    global _resolved_model
+    key = OPTIONS.get("gemini_api_key", "").strip()
+    if not key:
+        raise AIError("Kein Gemini-API-Key hinterlegt. Bitte in den Add-on-Optionen eintragen.")
+
+    lines = []
+    if description:
+        lines.append(f"Beschreibung des Nutzers: {description}")
+    if prep in PREP_LABEL:
+        lines.append(f"Zubereitung: {PREP_LABEL[prep]}")
+    if plate:
+        lines.append(f"Tellerdurchmesser: ca. {plate} cm")
+    if previous and correction:
+        lines.append(f"Deine vorherige Schätzung war: {previous}")
+    if correction:
+        lines.append(f"Korrektur des Nutzers (unbedingt berücksichtigen): {correction}")
+    if not image:
+        lines.append("Es gibt kein Foto, schätze nur anhand der Beschreibung eine typische Portion.")
+
+    parts = []
+    if image:
+        parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(image).decode()}})
+    parts.append({"text": "\n".join(lines) or "Schätze diese Mahlzeit."})
+
+    body = {
+        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+            "responseSchema": SCHEMA,
+        },
+    }
+
+    async with httpx.AsyncClient(timeout=90) as client:
+        model = _resolved_model or OPTIONS.get("gemini_model") or "gemini-flash-latest"
+        for attempt in range(2):
+            r = await client.post(f"{API}/models/{model}:generateContent", json=body,
+                                  headers={"x-goog-api-key": key})
+            if r.status_code == 404 and attempt == 0:
+                model = await _pick_model(client, key)
+                continue
+            break
+
+        if r.status_code == 429:
+            raise AIError("Das kostenlose Gemini-Limit ist gerade erreicht. Bitte später nochmal versuchen.")
+        if r.status_code in (400, 401, 403) and "API key" in r.text:
+            raise AIError("Der Gemini-API-Key ist ungültig.")
+        if r.status_code >= 400:
+            log.error("Gemini-Fehler %s: %s", r.status_code, r.text[:500])
+            raise AIError(f"Die KI hat einen Fehler gemeldet ({r.status_code}).")
+        _resolved_model = model
+
+    data = r.json()
+    try:
+        cand = data["candidates"][0]
+        text = "".join(p.get("text", "") for p in cand["content"]["parts"] if not p.get("thought"))
+        return _clean(json.loads(text))
+    except (KeyError, IndexError, json.JSONDecodeError):
+        log.error("Unerwartete Gemini-Antwort: %s", json.dumps(data)[:800])
+        raise AIError("Die KI-Antwort konnte nicht gelesen werden. Bitte nochmal versuchen.")

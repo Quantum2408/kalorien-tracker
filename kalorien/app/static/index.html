@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kalorien</title>
+<link rel="stylesheet" href="static/style.css?v=0.1.0">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Kalorien</div>
+  <div class="who" id="who"></div>
+</header>
+
+<main id="view"></main>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="today" class="active"><span class="ico">◐</span>Heute</button>
+  <button data-tab="add" class="add"><span class="ico plus">+</span>Erfassen</button>
+  <button data-tab="history"><span class="ico">▥</span>Verlauf</button>
+  <button data-tab="profile"><span class="ico">☺</span>Profil</button>
+</nav>
+
+<div id="toast" class="toast" hidden></div>
+<input type="file" id="camInput" accept="image/*" capture="environment" hidden>
+<input type="file" id="galInput" accept="image/*" hidden>
+<script src="static/app.js?v=0.1.0"></script>
+</body>
+</html>
