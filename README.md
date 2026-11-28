@@ -46,21 +46,22 @@ Pro Person (`<name>` = HA-Benutzername):
 |---|---|
 | `sensor.kalorien_<name>_heute` | kcal heute, Attribute: Eiweiß, Kohlenhydrate, Fett, … und Ziel |
 | `sensor.kalorien_<name>_rest` | übrige kcal bis zum Tagesziel |
-| `sensor.kalorien_<name>_eiweiss` | Eiweiß heute in g |
+| `sensor.kalorien_<name>_eiweiss` | Eiweiß heute in g (ebenso `_kohlenhydrate`, `_fett`, `_ballaststoffe`, `_zucker`) |
 
 Die Sensoren werden bei jeder Änderung und alle 10 Minuten aktualisiert. Abschalten lassen sie sich
 über die Option `sensors: false`.
 
-Beispiel-Karte fürs Dashboard:
+### Fertiges Dashboard
+In der App unter **Profil → Home Assistant → Dashboard-Code anzeigen** gibt es den fertigen Code
+für alle Familienmitglieder, die die App schon einmal geöffnet haben. Er enthält eine Kalorien-Anzeige,
+alle Nährwerte und Tagesbalken über 30 Tage.
 
-```yaml
-type: entities
-title: Kalorien heute
-entities:
-  - sensor.kalorien_max_heute
-  - sensor.kalorien_max_rest
-  - sensor.kalorien_max_eiweiss
-```
+1. In HA **Einstellungen → Dashboards → Dashboard hinzufügen → Neues Dashboard von Grund auf**,
+   Name z. B. „Ernährung“.
+2. Das Dashboard öffnen, **✏ (Bearbeiten) → ⋮ → Raw-Konfigurationseditor** wählen.
+3. Den gesamten Inhalt durch den kopierten Code ersetzen und **Speichern**.
+
+Wenn später jemand Neues dazukommt oder sich ein Tagesziel ändert, den Code einfach neu kopieren.
 
 ## Optionen
 

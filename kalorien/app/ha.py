@@ -39,6 +39,21 @@ def today():
     return dt.datetime.now(TZ).date().isoformat()
 
 
+SENSOR_SUFFIX = {"protein": "eiweiss", "carbs": "kohlenhydrate", "fat": "fett",
+                 "fiber": "ballaststoffe", "sugar": "zucker"}
+EXTRA_SENSORS = [
+    ("protein", "Eiweiß", "mdi:food-steak"),
+    ("carbs", "Kohlenhydrate", "mdi:bread-slice"),
+    ("fat", "Fett", "mdi:oil"),
+    ("fiber", "Ballaststoffe", "mdi:leaf"),
+    ("sugar", "Zucker", "mdi:cube-outline"),
+]
+
+
+def entity_base(user: dict) -> str:
+    return f"sensor.kalorien_{slug(user['name'] or user['id'])}"
+
+
 def slug(name: str) -> str:
     s = name.lower()
     for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
@@ -53,7 +68,7 @@ async def push_user(user: dict):
     t = db.day_totals(user["id"], day)
     targets = compute_targets(user["profile"])["targets"]
     who = user["display"] or user["name"]
-    base = f"sensor.kalorien_{slug(user['name'] or user['id'])}"
+    base = entity_base(user)
     states = {
         f"{base}_heute": (round(t["kcal"]), {
             "unit_of_measurement": "kcal", "friendly_name": f"Kalorien heute ({who})",
@@ -64,11 +79,12 @@ async def push_user(user: dict):
             "unit_of_measurement": "kcal", "friendly_name": f"Kalorien übrig ({who})",
             "icon": "mdi:scale-balance", "state_class": "measurement",
         }),
-        f"{base}_eiweiss": (round(t["protein"]), {
-            "unit_of_measurement": "g", "friendly_name": f"Eiweiß heute ({who})",
-            "icon": "mdi:food-steak", "state_class": "measurement", "ziel": targets["protein"],
-        }),
     }
+    for key, label, icon in EXTRA_SENSORS:
+        states[f"{base}_{SENSOR_SUFFIX[key]}"] = (round(t[key]), {
+            "unit_of_measurement": "g", "friendly_name": f"{label} heute ({who})",
+            "icon": icon, "state_class": "measurement", "ziel": targets[key],
+        })
     try:
         async with httpx.AsyncClient(timeout=10) as c:
             for entity, (state, attrs) in states.items():

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, db, ha
+from . import ai, dashboard, db, ha
 from .config import DEV, INGRESS_IP, PHOTO_DIR
 from .nutrition import ACTIVITY, compute_targets
 
@@ -50,18 +50,29 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 # ---------- Benutzer aus Home Assistant ----------
+def _hdr(request: Request, name: str) -> str | None:
+    # HTTP-Header kommen als Latin-1 an; HA schickt UTF-8 (z. B. Umlaute in Namen)
+    v = request.headers.get(name)
+    if v:
+        try:
+            v = v.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return v
+
+
 def current_user(request: Request) -> dict:
     if DEV:
-        uid = request.headers.get("X-Remote-User-Id") or "dev"
-        name = request.headers.get("X-Remote-User-Name") or "test"
-        return db.upsert_user(uid, name, request.headers.get("X-Remote-User-Display-Name") or "Test")
+        uid = _hdr(request, "X-Remote-User-Id") or "dev"
+        name = _hdr(request, "X-Remote-User-Name") or "test"
+        return db.upsert_user(uid, name, _hdr(request, "X-Remote-User-Display-Name") or "Test")
     if not request.client or request.client.host != INGRESS_IP:
         raise HTTPException(403, "Nur über Home Assistant erreichbar")
-    uid = request.headers.get("X-Remote-User-Id")
+    uid = _hdr(request, "X-Remote-User-Id")
     if not uid:
         raise HTTPException(401, "Kein Home-Assistant-Benutzer erkannt")
-    name = request.headers.get("X-Remote-User-Name") or uid
-    display = request.headers.get("X-Remote-User-Display-Name") or name
+    name = _hdr(request, "X-Remote-User-Name") or uid
+    display = _hdr(request, "X-Remote-User-Display-Name") or name
     return db.upsert_user(uid, name, display)
 
 
@@ -282,6 +293,13 @@ def export(format: str = "csv", user=Depends(current_user)):
         w.writerow([e["day"], e["meal"], e["title"], e["prep"], *[round(e[n], 1) for n in db.NUTRIENTS], parts])
     return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="kalorien-{stamp}.csv"'})
+
+
+@app.get("/api/ha-dashboard")
+def ha_dashboard(user=Depends(current_user)):
+    # Alle Nutzer, die die App schon einmal geöffnet haben; der aktuelle zuerst
+    users = sorted(db.all_users(), key=lambda u: (u["id"] != user["id"], (u["display"] or u["name"] or "").lower()))
+    return Response(dashboard.build(users), media_type="text/plain; charset=utf-8")
 
 
 @app.exception_handler(HTTPException)

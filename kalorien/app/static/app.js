@@ -548,6 +548,18 @@ async function renderProfile() {
         <div class="small muted">${r0(f.kcal)} kcal · ${r0(f.protein)} g Eiweiß</div></div>
         <button class="iconbtn" data-delfav="${f.id}" aria-label="Favorit löschen">🗑</button></div>`).join("")
       : `<p class="muted small" style="margin:0">Noch keine Favoriten. Beim Eintragen auf „⭐ Als Favorit merken“ tippen.</p>`}</div>
+    <h2>Home Assistant</h2>
+    <div class="card">
+      <h3>Dashboard</h3>
+      <p class="small muted" style="margin-top:0">Fertiger Dashboard-Code mit den Werten aller Familienmitglieder,
+        die die App schon einmal geöffnet haben. In HA: Einstellungen → Dashboards → Dashboard hinzufügen →
+        öffnen → ✏ Bearbeiten → ⋮ → Raw-Konfigurationseditor → alles ersetzen → Speichern.</p>
+      <button class="btn" id="dashBtn">Dashboard-Code anzeigen</button>
+      <div id="dashBox" hidden>
+        <textarea id="dashCode" readonly rows="10" style="font:12px/1.35 ui-monospace,monospace;margin-top:10px;white-space:pre"></textarea>
+        <button class="btn primary" id="dashCopy" style="margin-top:8px">Kopieren</button>
+      </div>
+    </div>
     <p class="center small muted">Angemeldet als ${esc(me.name)}</p>`;
 
   $("#saveProfile").onclick = async () => {
@@ -559,6 +571,18 @@ async function renderProfile() {
         weight_kg: num("weight_kg"), activity: $("#activity").value, goal: $("#goal").value, overrides }, "PUT");
       toast("Gespeichert"); renderProfile();
     } catch (e) { toast(e.message, true); }
+  };
+  $("#dashBtn").onclick = async () => {
+    try {
+      const txt = await (await api("ha-dashboard")).text();
+      $("#dashCode").value = txt; $("#dashBox").hidden = false; $("#dashBtn").hidden = true;
+    } catch (e) { toast(e.message, true); }
+  };
+  $("#dashCopy").onclick = async () => {
+    const ta = $("#dashCode");
+    try { await navigator.clipboard.writeText(ta.value); toast("Kopiert"); return; } catch (_) { /* Fallback */ }
+    ta.focus(); ta.select();
+    try { document.execCommand("copy"); toast("Kopiert"); } catch (_) { toast("Bitte Text markieren und kopieren", true); }
   };
   view.querySelectorAll("[data-delfav]").forEach((b) => (b.onclick = async () => {
     if (!(await ask("Favorit löschen?", "Löschen", true))) return;
