@@ -8,9 +8,11 @@ Ohne Abhängigkeiten, damit auch tools/ha_dashboard.py (läuft auf dem PC) es pe
 FULL = {"columns": "full"}
 
 # Jinja-Helfer für die Markdown-Karten. __B__ wird durch den Sensor-Präfix ersetzt, z. B. sensor.kalorien_pepe
-_MACROS = """{%- macro bar(v, z, w=10) -%}
+# Balken: <b> = erreicht (grün), <i> = offen (grau), <u> = drüber (rot) – Farben kommen aus BAR_CSS
+_MACROS = """{%- macro bar(v, z, w=12, warn=false) -%}
 {%- set n = [((v / z * w) if z else 0) | round(0, 'floor') | int, w] | min -%}
-{{ '▰' * n }}{{ '▱' * (w - n) }}
+{%- if warn and z and v > z * 1.05 -%}<u>{{ '━' * w }}</u>
+{%- else -%}<b>{{ '━' * n }}</b><i>{{ '━' * (w - n) }}</i>{%- endif -%}
 {%- endmacro -%}
 {%- macro num(x) -%}{{ '{:,}'.format(x | int) | replace(',', '.') }}{%- endmacro -%}
 {%- set B = '__B__' -%}
@@ -21,14 +23,13 @@ _HERO = _MACROS + """
 {%- set z = state_attr(B ~ '_heute', 'ziel') | int(0) -%}
 {%- set s = states(B ~ '_sport_heute') | int(0) -%}
 {%- set p = ((g / z * 100) | round(0) | int) if z else 0 -%}
-{%- set n = [(p / 10) | round(0, 'floor') | int, 10] | min -%}
 {%- set h = now().hour -%}
-## {{ 'Guten Morgen' if h < 11 else ('Hallo' if h < 18 else 'Guten Abend') }}, __WHO__ 👋
+## {{ 'Gute Nacht' if h < 5 else ('Guten Morgen' if h < 11 else ('Hallo' if h < 18 else 'Guten Abend')) }}, __WHO__ 👋
 
 # {{ num(g) }} kcal
 von **{{ num(z) }} kcal** Tagesziel{% if s %} · davon 🏐 **+{{ num(s) }}** durch Sport{% endif %}
 
-{{ ('🟥' if p > 105 else ('🟨' if p > 95 else '🟩')) * n }}{{ '⬜' * (10 - n) }} &nbsp;**{{ p }} %**
+{{ bar(g, z, 16, true) }} &nbsp;**{{ p }} %**
 
 {% if g == 0 -%}
 <ha-alert alert-type="info">Heute noch nichts eingetragen.</ha-alert>
@@ -42,10 +43,10 @@ von **{{ num(z) }} kcal** Tagesziel{% if s %} · davon 🏐 **+{{ num(s) }}** du
 _NUTRIENTS = _MACROS + """
 | Nährwert | | Heute / Ziel |
 |:--|:--|--:|
-{%- for key, icon, label in [('eiweiss', '🥩', 'Eiweiß'), ('kohlenhydrate', '🍞', 'Kohlenhydrate'),
-    ('fett', '🧈', 'Fett'), ('ballaststoffe', '🥦', 'Ballaststoffe'), ('zucker', '🍬', 'Zucker')] %}
+{%- for key, icon, label, warn in [('eiweiss', '🥩', 'Eiweiß', false), ('kohlenhydrate', '🍞', 'Kohlenh.', false),
+    ('fett', '🧈', 'Fett', false), ('ballaststoffe', '🥦', 'Ballastst.', false), ('zucker', '🍬', 'Zucker', true)] %}
 {%- set v = states(B ~ '_' ~ key) | float(0) %}{% set z = state_attr(B ~ '_' ~ key, 'ziel') | float(0) %}
-| {{ icon }} {{ label }} | {{ bar(v, z) }} | **{{ v | int }}** / {{ z | int }} g |
+| {{ icon }} {{ label }} | {{ bar(v, z, 10, warn) }} | **{{ v | int }}** / {{ z | int }} g |
 {%- endfor %}
 """
 
@@ -97,10 +98,25 @@ _REVIEW = _MACROS + """
 """
 
 
+# Innen-Styling der Markdown-Karten (card-mod): Balken einfärben, Tabellen ohne Rahmen
+BAR_CSS = """
+b, i, u { font-size: 1.35em; letter-spacing: -1px; font-style: normal; font-weight: 900;
+          text-decoration: none; line-height: 1; }
+b { color: #43a047; } i { color: rgba(127,127,127,.38); } u { color: #e53935; }
+table { width: 100%; border-collapse: collapse; }
+thead { display: none; }
+td, th { border: none !important; padding: 5px 2px !important; }
+td:last-child { text-align: right; white-space: nowrap; }
+tr + tr td { border-top: 1px solid rgba(127,127,127,.15) !important; }
+h1 { margin: 4px 0 0; font-size: 2.4em; }
+h2 { margin: 0 0 6px; }
+h3 { margin: 14px 0 4px; }
+"""
+
+
 def _md(template: str, base: str, who: str = "", style: str | None = None) -> dict:
     card = {"type": "markdown", "content": template.replace("__B__", base).replace("__WHO__", who)}
-    if style:
-        card["card_mod"] = {"style": "ha-card { " + style + " }"}
+    card["card_mod"] = {"style": {"ha-markdown$": BAR_CSS, ".": "ha-card { " + (style or "") + " }"}}
     return card
 
 
@@ -122,10 +138,11 @@ def _badge(entity: str, name: str, icon: str, color: str) -> dict:
 
 
 def _goal_gauge(entity: str, name: str, goal, fallback: float) -> dict:
-    top = goal or fallback
-    return {"type": "gauge", "entity": entity, "name": name, "min": 0, "max": top, "needle": True,
-            "segments": [{"from": 0, "color": "#f4a261"}, {"from": round(top * 0.5, 1), "color": "#e9c46a"},
-                         {"from": round(top * 0.9, 1), "color": "#43a047"}]}
+    # Skala bis 150 % des Ziels, ab dem Ziel grün – so sieht man auch, wenn man drüber ist
+    g = float(goal or fallback)
+    return {"type": "gauge", "entity": entity, "name": name, "min": 0, "max": round(g * 1.5, 1), "needle": True,
+            "segments": [{"from": 0, "color": "#f4a261"}, {"from": round(g * 0.5, 1), "color": "#e9c46a"},
+                         {"from": g, "color": "#43a047"}]}
 
 
 def _heute(p: dict) -> list[dict]:
@@ -209,13 +226,18 @@ def view(panel: str | None, people: list[dict]) -> dict:
     """
     first = people[0]["base"] if people else None
     cta = []
-    if panel:
+    if panel and first:
+        # Tile statt Button: nur eine Zeile hoch und zeigt gleich, wie viel heute noch übrig ist
+        nav = {"action": "navigate", "navigation_path": panel}
         cta = [{"type": "grid", "column_span": 3, "cards": [
-            {"type": "button", "name": "Essen oder Sport erfassen", "icon": "mdi:plus-circle",
-             "show_state": False, "tap_action": {"action": "navigate", "navigation_path": panel},
+            {"type": "tile", "entity": f"{first}_rest", "name": "Essen oder Sport erfassen",
+             "icon": "mdi:plus-circle", "color": "primary", "vertical": False,
+             "tap_action": nav, "icon_tap_action": nav,
              "grid_options": {"columns": "full", "rows": 1},
-             "card_mod": {"style": "ha-card { background: var(--primary-color); color: var(--text-primary-color);"
-                                   " --card-mod-icon-color: var(--text-primary-color); border-radius: 16px; }"}},
+             "card_mod": {"style": "ha-card { background: var(--primary-color); border-radius: 16px;"
+                                   " --primary-text-color: var(--text-primary-color);"
+                                   " --secondary-text-color: var(--text-primary-color);"
+                                   " --tile-color: var(--text-primary-color); }"}},
         ]}]
 
     def badges(kind):
