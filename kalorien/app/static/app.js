@@ -471,6 +471,9 @@ async function saveDraft() {
 const KIND_ICON = { vb_hobby: "🏐", vb_leistung: "🏐", vb_spiel: "🏆", kraft: "🏋", athletik: "⚡", frei: "🏃" };
 const KIND_SHORT = { vb_hobby: "Hobbytraining", vb_leistung: "Leistungstraining", vb_spiel: "Spiel/Turnier",
                      kraft: "Kraft (Gym)", athletik: "Athletik/Sprung", frei: "Sonstiges" };
+// Schnellwahl Dauer: ein Tipp, kein Rechnen
+const DURATIONS = [[30, "½ Std"], [60, "1 Std"], [90, "1½ Std"], [120, "2 Std"], [150, "2½ Std"], [180, "3 Std"]];
+const fmtHours = (m) => { const h = Math.floor(m / 60), r = m % 60; return `${h} Std${r ? ` ${r} min` : ""}`; };
 const RPE_TXT = ["", "sehr leicht", "sehr leicht", "leicht", "leicht", "mittel", "mittel", "hart", "hart", "sehr hart", "maximal"];
 
 function nowTime() { const d = new Date(); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
@@ -559,15 +562,15 @@ function drawSport() {
         <input type="text" id="wdesc" value="${esc(w.description)}" placeholder="z. B. Joggen, Radfahren, Beachvolleyball">` : ""}
 
       <label class="f">Dauer <span class="small">${w.kind === "vb_spiel" ? "(ganze Zeit in der Halle inkl. Einspielen und Pausen)" : ""}</span></label>
-      <div class="row">
+      <div class="durchips">${DURATIONS.map(([m, l]) =>
+        `<button class="chip ${w.minutes === m ? "on" : ""}" data-setmin="${m}">${l}</button>`).join("")}</div>
+      <div class="row" style="margin-top:8px">
         <div class="stepper">
           <button data-min="-15" aria-label="15 Minuten weniger">−</button>
           <input type="number" inputmode="numeric" id="wmin" value="${w.minutes}" aria-label="Minuten">
           <button data-min="15" aria-label="15 Minuten mehr">+</button>
         </div>
-        <span class="muted">min</span>
-        <div class="chips grow" style="justify-content:flex-end;flex-wrap:nowrap;gap:4px">${[60, 90, 120].map((m) =>
-          `<button class="chip small ${w.minutes === m ? "on" : ""}" data-setmin="${m}">${m}</button>`).join("")}</div>
+        <span class="muted">min${w.minutes >= 60 ? ` = ${fmtHours(w.minutes)}` : ""}</span>
       </div>
 
       <label class="f">Anstrengung (RPE): <b style="color:var(--text)">${w.rpe} – ${RPE_TXT[w.rpe]}</b></label>

@@ -208,6 +208,8 @@ input[type=date], input[type=time] {
 .hint { background: var(--accent-soft); border-color: transparent; font-size: 14px; }
 .ok { color: var(--accent); font-weight: 600; }
 .chip.small { padding: 5px 10px; font-size: 14px; }
+.durchips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.durchips .chip { padding: 10px 4px; text-align: center; font-weight: 600; }
 .rpe { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; }
 .rpe button {
   border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 9px 0; cursor: pointer; font-weight: 600;

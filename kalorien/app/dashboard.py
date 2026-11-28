@@ -3,9 +3,8 @@
 import json
 import os
 
-from .dashboard_layout import person_sections, view
+from .dashboard_layout import view
 from .ha import entity_base
-from .nutrition import compute_targets
 
 
 def panel_path() -> str | None:
@@ -48,10 +47,10 @@ def _scalar(v) -> str:
     return json.dumps(str(v), ensure_ascii=False)
 
 
-def _person(user: dict) -> list[dict]:
+def _person(user: dict) -> dict:
     p = user["profile"]
-    return person_sections(entity_base(user), user["display"] or user["name"],
-                           compute_targets(p)["targets"]["kcal"], p.get("week_volleyball_h"), p.get("week_kraft"))
+    return {"base": entity_base(user), "name": user["display"] or user["name"],
+            "vb_goal": p.get("week_volleyball_h"), "kraft_goal": p.get("week_kraft")}
 
 
 def build(users: list[dict]) -> str:

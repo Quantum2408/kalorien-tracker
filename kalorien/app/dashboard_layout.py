@@ -1,11 +1,113 @@
-"""Aufbau des HA-Dashboards pro Person.
+"""Aufbau des HA-Dashboards "Ernährung" (drei Reiter: Heute, Sport, Verlauf).
 
+Nur HA-Bordmittel (Markdown mit Vorlagen, Gauge, Tile, Statistik-Grafik, Badges). "card_mod" sorgt für
+farbige Hintergründe, falls card-mod (HACS) installiert ist – sonst wird es einfach ignoriert.
 Ohne Abhängigkeiten, damit auch tools/ha_dashboard.py (läuft auf dem PC) es per Dateipfad laden kann.
 """
 
 FULL = {"columns": "full"}
-NUTRIENT_TILES = [("eiweiss", "Eiweiß"), ("kohlenhydrate", "Kohlenhydrate"), ("fett", "Fett"),
-                  ("ballaststoffe", "Ballaststoffe"), ("zucker", "Zucker")]
+
+# Jinja-Helfer für die Markdown-Karten. __B__ wird durch den Sensor-Präfix ersetzt, z. B. sensor.kalorien_pepe
+_MACROS = """{%- macro bar(v, z, w=10) -%}
+{%- set n = [((v / z * w) if z else 0) | round(0, 'floor') | int, w] | min -%}
+{{ '▰' * n }}{{ '▱' * (w - n) }}
+{%- endmacro -%}
+{%- macro num(x) -%}{{ '{:,}'.format(x | int) | replace(',', '.') }}{%- endmacro -%}
+{%- set B = '__B__' -%}
+"""
+
+_HERO = _MACROS + """
+{%- set g = states(B ~ '_heute') | int(0) -%}
+{%- set z = state_attr(B ~ '_heute', 'ziel') | int(0) -%}
+{%- set s = states(B ~ '_sport_heute') | int(0) -%}
+{%- set p = ((g / z * 100) | round(0) | int) if z else 0 -%}
+{%- set n = [(p / 10) | round(0, 'floor') | int, 10] | min -%}
+{%- set h = now().hour -%}
+## {{ 'Guten Morgen' if h < 11 else ('Hallo' if h < 18 else 'Guten Abend') }}, __WHO__ 👋
+
+# {{ num(g) }} kcal
+von **{{ num(z) }} kcal** Tagesziel{% if s %} · davon 🏐 **+{{ num(s) }}** durch Sport{% endif %}
+
+{{ ('🟥' if p > 105 else ('🟨' if p > 95 else '🟩')) * n }}{{ '⬜' * (10 - n) }} &nbsp;**{{ p }} %**
+
+{% if g == 0 -%}
+<ha-alert alert-type="info">Heute noch nichts eingetragen.</ha-alert>
+{%- elif g <= z -%}
+<ha-alert alert-type="success">Noch {{ num(z - g) }} kcal frei für heute.</ha-alert>
+{%- else -%}
+<ha-alert alert-type="warning">{{ num(g - z) }} kcal über dem Ziel.</ha-alert>
+{%- endif %}
+"""
+
+_NUTRIENTS = _MACROS + """
+| Nährwert | | Heute / Ziel |
+|:--|:--|--:|
+{%- for key, icon, label in [('eiweiss', '🥩', 'Eiweiß'), ('kohlenhydrate', '🍞', 'Kohlenhydrate'),
+    ('fett', '🧈', 'Fett'), ('ballaststoffe', '🥦', 'Ballaststoffe'), ('zucker', '🍬', 'Zucker')] %}
+{%- set v = states(B ~ '_' ~ key) | float(0) %}{% set z = state_attr(B ~ '_' ~ key, 'ziel') | float(0) %}
+| {{ icon }} {{ label }} | {{ bar(v, z) }} | **{{ v | int }}** / {{ z | int }} g |
+{%- endfor %}
+"""
+
+_WEEK = _MACROS + """
+{%- set vb = states(B ~ '_volleyball_woche') | float(0) -%}
+{%- set vz = state_attr(B ~ '_volleyball_woche', 'ziel') | float(0) -%}
+{%- set kr = states(B ~ '_kraft_woche') | int(0) -%}
+{%- set kz = state_attr(B ~ '_kraft_woche', 'ziel') | int(0) -%}
+{%- set kc = states(B ~ '_sport_woche') | int(0) -%}
+{%- set km = state_attr(B ~ '_sport_woche', 'minuten') | int(0) -%}
+### 🏐 Volleyball
+**{{ '%g' | format(vb | round(1)) }} h**{% if vz %} von {{ '%g' | format(vz | round(1)) }} h &nbsp;{{ bar(vb, vz) }}{{ ' ✅' if vb >= vz else '' }}{% endif %}
+
+### 🏋️ Kraft / Athletik
+**{{ kr }} Einheiten**{% if kz %} von {{ kz }} &nbsp;{{ bar(kr, kz) }}{{ ' ✅' if kr >= kz else '' }}{% endif %}
+
+### 🔥 Gesamt
+{{ km }} min Training · **{{ num(kc) }} kcal** extra verbrannt
+{%- if not vz and not kz %}
+
+<ha-alert alert-type="info">Wochenziele kannst du in der App unter „Profil“ setzen.</ha-alert>
+{%- endif %}
+"""
+
+_REVIEW = _MACROS + """
+{%- set S = B ~ '_schnitt_7t' -%}
+{%- set n = state_attr(S, 'tage_erfasst') | int(0) -%}
+{%- if n == 0 -%}
+<ha-alert alert-type="info">Der Rückblick füllt sich, sobald ein ganzer Tag erfasst ist.</ha-alert>
+{%- else -%}
+{%- set bil = state_attr(S, 'bilanz') | int(0) -%}
+{%- set summe = state_attr(S, 'bilanz_summe') | int(0) -%}
+| | |
+|:--|--:|
+| 🍽️ Ø gegessen | **{{ num(states(S)) }} kcal** |
+| ⚖️ Ø Bilanz pro Tag | **{{ '%+d' | format(bil) }} kcal** |
+| 🎯 Im Ziel | **{{ state_attr(S, 'tage_im_ziel') }}** von {{ n }} Tagen |
+| 🥩 Ø Eiweiß | **{{ state_attr(S, 'eiweiss') }} g** |
+| 🏐 Training | **{{ state_attr(S, 'trainingstage') }}** Tage · {{ state_attr(S, 'sport_minuten') }} min |
+
+{% if summe < -300 -%}
+📉 Rechnerisch etwa **{{ (-summe / 7.7) | round(0) | int }} g** Körperfett weniger.
+{%- elif summe > 300 -%}
+📈 Rechnerisch etwa **{{ (summe / 7.7) | round(0) | int }} g** Überschuss angesetzt.
+{%- else -%}
+⚖️ Ziemlich genau ausgeglichen.
+{%- endif %}
+{%- endif %}
+"""
+
+
+def _md(template: str, base: str, who: str = "", style: str | None = None) -> dict:
+    card = {"type": "markdown", "content": template.replace("__B__", base).replace("__WHO__", who)}
+    if style:
+        card["card_mod"] = {"style": "ha-card { " + style + " }"}
+    return card
+
+
+_HERO_STYLE = ("background: linear-gradient(135deg, rgba(76,175,80,.22), rgba(255,152,0,.14));"
+               " border: none; border-radius: 20px;")
+_SPORT_STYLE = ("background: linear-gradient(135deg, rgba(255,152,0,.22), rgba(244,67,54,.10));"
+                " border: none; border-radius: 20px;")
 
 
 def _graph(title: str, entities: list, period="day", days=30, chart="bar", legend=False) -> dict:
@@ -14,56 +116,132 @@ def _graph(title: str, entities: list, period="day", days=30, chart="bar", legen
             "grid_options": FULL}
 
 
-def person_sections(base: str, who: str, kcal: int, vb_goal=None, kraft_goal=None) -> list[dict]:
-    """Drei Abschnitte pro Person: Heute (Essen + Bilanz), Sport, Verlauf.
+def _badge(entity: str, name: str, icon: str, color: str) -> dict:
+    return {"type": "entity", "entity": entity, "name": name, "icon": icon, "color": color,
+            "show_name": True, "show_icon": True, "show_state": True}
 
-    base = Sensor-Präfix, z. B. "sensor.kalorien_anna"; kcal = Tagesziel ohne Sport.
+
+def _goal_gauge(entity: str, name: str, goal, fallback: float) -> dict:
+    top = goal or fallback
+    return {"type": "gauge", "entity": entity, "name": name, "min": 0, "max": top, "needle": True,
+            "segments": [{"from": 0, "color": "#f4a261"}, {"from": round(top * 0.5, 1), "color": "#e9c46a"},
+                         {"from": round(top * 0.9, 1), "color": "#43a047"}]}
+
+
+def _heute(p: dict) -> list[dict]:
+    b = p["base"]
+    return [
+        {"type": "grid", "column_span": 2, "cards": [
+            _md(_HERO, b, p["name"], _HERO_STYLE),
+        ]},
+        {"type": "grid", "cards": [
+            {"type": "heading", "heading": "Tagesziel", "icon": "mdi:target"},
+            {"type": "gauge", "entity": f"{b}_ziel_prozent", "name": "erreicht", "min": 0, "max": 130,
+             "needle": True, "grid_options": FULL,
+             "segments": [{"from": 0, "color": "#90caf9"}, {"from": 70, "color": "#43a047"},
+                          {"from": 100, "color": "#fbc02d"}, {"from": 110, "color": "#e53935"}]},
+            {"type": "tile", "entity": f"{b}_verbrauch", "name": "Verbrauch", "color": "deep-orange",
+             "vertical": True},
+            {"type": "tile", "entity": f"{b}_bilanz", "name": "Bilanz", "color": "teal", "vertical": True},
+        ]},
+        {"type": "grid", "cards": [
+            {"type": "heading", "heading": "Nährwerte", "icon": "mdi:food-variant"},
+            _md(_NUTRIENTS, b),
+        ]},
+        {"type": "grid", "cards": [
+            {"type": "heading", "heading": "Letzte 7 Tage", "icon": "mdi:calendar-week"},
+            _md(_REVIEW, b),
+        ]},
+    ]
+
+
+def _sport(p: dict) -> list[dict]:
+    b = p["base"]
+    return [
+        {"type": "grid", "column_span": 2, "cards": [
+            {"type": "heading", "heading": f"Diese Woche · {p['name']}", "icon": "mdi:volleyball"},
+            _md(_WEEK, b, p["name"], _SPORT_STYLE),
+        ]},
+        {"type": "grid", "cards": [
+            {"type": "heading", "heading": "Wochenziele", "icon": "mdi:flag-checkered"},
+            _goal_gauge(f"{b}_volleyball_woche", "Volleyball", p.get("vb_goal"), 6),
+            _goal_gauge(f"{b}_kraft_woche", "Kraft / Athletik", p.get("kraft_goal"), 2),
+            {"type": "tile", "entity": f"{b}_sport_minuten", "name": "Training heute", "color": "orange",
+             "vertical": True},
+            {"type": "tile", "entity": f"{b}_sport_heute", "name": "Sport-kcal heute", "color": "red",
+             "vertical": True},
+        ]},
+        {"type": "grid", "column_span": 3, "cards": [
+            {"type": "heading", "heading": "Trainingsverlauf", "icon": "mdi:chart-bar"},
+            _graph("Trainingsminuten pro Tag (30 Tage)", [{"entity": f"{b}_sport_minuten", "name": "Minuten"}]),
+            _graph("Volleyball-Stunden pro Woche", [{"entity": f"{b}_volleyball_woche", "name": "Stunden"}],
+                   period="week", days=84),
+            _graph("Sport-kcal pro Woche", [{"entity": f"{b}_sport_woche", "name": "kcal"}],
+                   period="week", days=84),
+        ]},
+    ]
+
+
+def _verlauf(p: dict) -> list[dict]:
+    b = p["base"]
+    return [
+        {"type": "grid", "column_span": 3, "cards": [
+            {"type": "heading", "heading": f"Kalorien · {p['name']}", "icon": "mdi:chart-line"},
+            _graph("Gegessen vs. Verbrauch (30 Tage)",
+                   [{"entity": f"{b}_heute", "name": "Gegessen"}, {"entity": f"{b}_verbrauch", "name": "Verbrauch"}],
+                   chart="line", legend=True),
+            _graph("Tagesziel erreicht in % (30 Tage)", [{"entity": f"{b}_ziel_prozent", "name": "%"}]),
+        ]},
+        {"type": "grid", "column_span": 3, "cards": [
+            {"type": "heading", "heading": "Nährwerte", "icon": "mdi:chart-bar-stacked"},
+            _graph("Eiweiß, Kohlenhydrate, Fett pro Tag (14 Tage)",
+                   [{"entity": f"{b}_eiweiss", "name": "Eiweiß"},
+                    {"entity": f"{b}_kohlenhydrate", "name": "Kohlenhydrate"},
+                    {"entity": f"{b}_fett", "name": "Fett"}], days=14, legend=True),
+        ]},
+    ]
+
+
+def view(panel: str | None, people: list[dict]) -> dict:
+    """Komplette Dashboard-Konfiguration.
+
+    people: [{"base": "sensor.kalorien_pepe", "name": "Pepe", "vb_goal": 6, "kraft_goal": 2}, ...]
     """
-    heute = {"type": "grid", "cards": [
-        {"type": "heading", "heading": who, "icon": "mdi:account"},
-        {"type": "gauge", "entity": f"{base}_heute", "name": "Gegessen heute", "min": 0, "max": kcal,
-         "severity": {"green": 0, "yellow": round(kcal * 0.9), "red": round(kcal * 1.05)}, "grid_options": FULL},
-        {"type": "tile", "entity": f"{base}_rest", "name": "Übrig (inkl. Sport)"},
-        {"type": "tile", "entity": f"{base}_bilanz", "name": "Bilanz"},
-        {"type": "tile", "entity": f"{base}_verbrauch", "name": "Verbrauch"},
-        {"type": "tile", "entity": f"{base}_sport_heute", "name": "Sport"},
-        *[{"type": "tile", "entity": f"{base}_{suf}", "name": label} for suf, label in NUTRIENT_TILES],
-    ]}
-    sport = {"type": "grid", "cards": [
-        {"type": "heading", "heading": "Sport", "icon": "mdi:volleyball"},
-        {"type": "gauge", "entity": f"{base}_volleyball_woche", "name": "Volleyball Woche",
-         "min": 0, "max": vb_goal or 10},
-        {"type": "gauge", "entity": f"{base}_kraft_woche", "name": "Kraft/Athletik Woche",
-         "min": 0, "max": kraft_goal or 4},
-        {"type": "tile", "entity": f"{base}_sport_minuten", "name": "Training heute"},
-        {"type": "tile", "entity": f"{base}_sport_heute", "name": "Sport-kcal heute"},
-        _graph("Trainingsminuten pro Tag (30 Tage)", [f"{base}_sport_minuten"]),
-        _graph("Volleyball-Stunden pro Woche (12 Wochen)", [f"{base}_volleyball_woche"], period="week", days=84),
-        _graph("Kraft/Athletik-Einheiten pro Woche (12 Wochen)", [f"{base}_kraft_woche"], period="week", days=84),
-    ]}
-    verlauf = {"type": "grid", "cards": [
-        {"type": "heading", "heading": "Bilanz-Verlauf", "icon": "mdi:chart-line"},
-        _graph("Gegessen vs. Verbrauch (30 Tage)",
-               [{"entity": f"{base}_heute", "name": "Gegessen"}, {"entity": f"{base}_verbrauch", "name": "Verbrauch"}],
-               chart="line", legend=True),
-        _graph("Sport-kcal pro Tag (30 Tage)", [f"{base}_sport_heute"]),
-        _graph("Eiweiß pro Tag (30 Tage)", [f"{base}_eiweiss"]),
-    ]}
-    return [heute, sport, verlauf]
-
-
-def view(panel: str | None, people: list[list[dict]]) -> dict:
-    """Komplette Dashboard-Konfiguration. people = Liste der person_sections()-Ergebnisse."""
-    sections = []
+    first = people[0]["base"] if people else None
+    cta = []
     if panel:
-        sections.append({"type": "grid", "cards": [
-            {"type": "heading", "heading": "Erfassen", "icon": "mdi:camera"},
-            {"type": "button", "name": "Essen / Sport erfassen", "icon": "mdi:food-apple",
-             "tap_action": {"action": "navigate", "navigation_path": panel}, "grid_options": FULL},
-        ]})
-    for p in people:
-        sections += p
-    return {"title": "Ernährung", "views": [{
-        "title": "Ernährung", "path": "ernaehrung", "icon": "mdi:food-apple",
-        "type": "sections", "max_columns": 4, "sections": sections,
-    }]}
+        cta = [{"type": "grid", "column_span": 3, "cards": [
+            {"type": "button", "name": "Essen oder Sport erfassen", "icon": "mdi:plus-circle",
+             "show_state": False, "tap_action": {"action": "navigate", "navigation_path": panel},
+             "grid_options": {"columns": "full", "rows": 1},
+             "card_mod": {"style": "ha-card { background: var(--primary-color); color: var(--text-primary-color);"
+                                   " --card-mod-icon-color: var(--text-primary-color); border-radius: 16px; }"}},
+        ]}]
+
+    def badges(kind):
+        if not first:
+            return []
+        b = first
+        if kind == "heute":
+            return [_badge(f"{b}_heute", "Gegessen", "mdi:silverware-fork-knife", "green"),
+                    _badge(f"{b}_rest", "Übrig", "mdi:scale-balance", "blue"),
+                    _badge(f"{b}_sport_heute", "Sport", "mdi:volleyball", "orange"),
+                    _badge(f"{b}_bilanz", "Bilanz", "mdi:plus-minus-variant", "teal")]
+        if kind == "sport":
+            return [_badge(f"{b}_volleyball_woche", "Volleyball", "mdi:volleyball", "orange"),
+                    _badge(f"{b}_kraft_woche", "Kraft", "mdi:dumbbell", "purple"),
+                    _badge(f"{b}_sport_woche", "Woche", "mdi:fire", "red")]
+        return [_badge(f"{b}_schnitt_7t", "Ø 7 Tage", "mdi:chart-bell-curve", "green")]
+
+    def mk(title, path, icon, kind, fn, with_cta):
+        sections = (cta if with_cta else [])
+        for p in people:
+            sections = sections + fn(p)
+        return {"title": title, "path": path, "icon": icon, "type": "sections", "max_columns": 3,
+                "badges": badges(kind), "sections": sections}
+
+    return {"title": "Ernährung", "views": [
+        mk("Heute", "ernaehrung", "mdi:food-apple", "heute", _heute, True),
+        mk("Sport", "sport", "mdi:volleyball", "sport", _sport, True),
+        mk("Verlauf", "verlauf", "mdi:chart-line", "verlauf", _verlauf, False),
+    ]}

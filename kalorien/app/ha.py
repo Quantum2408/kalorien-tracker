@@ -67,6 +67,26 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", s).strip("_") or "user"
 
 
+def _review(user: dict, day: str, tdee: int, base_kcal: int, who: str):
+    """Rückblick auf die letzten 7 Tage (ohne heute): Durchschnitt an Tagen mit Einträgen."""
+    end = dt.date.fromisoformat(day) - dt.timedelta(days=1)
+    start = end - dt.timedelta(days=6)
+    days = db.history(user["id"], start.isoformat(), end.isoformat())
+    sp = db.sport_history(user["id"], start.isoformat(), end.isoformat())
+    n = len(days)
+    avg = lambda key: round(sum(d[key] for d in days) / n) if n else 0  # noqa: E731
+    bilanz = [d["kcal"] - (tdee + sp.get(d["day"], {}).get("kcal", 0)) for d in days]
+    im_ziel = sum(1 for d in days if d["kcal"] <= (base_kcal + sp.get(d["day"], {}).get("kcal", 0)) * 1.05)
+    return (avg("kcal"), {
+        "unit_of_measurement": "kcal", "friendly_name": f"Ø Kalorien 7 Tage ({who})",
+        "icon": "mdi:chart-bell-curve", "state_class": "measurement",
+        "tage_erfasst": n, "tage_im_ziel": im_ziel, "eiweiss": avg("protein"),
+        "bilanz": round(sum(bilanz) / n) if n else 0, "bilanz_summe": round(sum(bilanz)),
+        "trainingstage": len(sp), "sport_minuten": sum(v["minutes"] for v in sp.values()),
+        "sport_kcal": sum(v["kcal"] for v in sp.values()),
+    })
+
+
 async def push_user(user: dict):
     if not enabled():
         return
@@ -118,6 +138,15 @@ async def push_user(user: dict):
             "icon": "mdi:dumbbell", "state_class": "measurement", "ziel": week["kraft_goal"],
             "minuten": week["kraft_minutes"], "woche_ab": ws,
         }),
+        f"{base}_sport_woche": (week["kcal"], {
+            "unit_of_measurement": "kcal", "friendly_name": f"Sport-Kalorien diese Woche ({who})",
+            "icon": "mdi:fire", "state_class": "measurement", "minuten": week["minutes"], "woche_ab": ws,
+        }),
+        f"{base}_ziel_prozent": (round(t["kcal"] / targets["kcal"] * 100) if targets["kcal"] else 0, {
+            "unit_of_measurement": "%", "friendly_name": f"Tagesziel erreicht ({who})",
+            "icon": "mdi:percent-circle", "state_class": "measurement",
+        }),
+        f"{base}_schnitt_7t": _review(user, day, calc["tdee"], calc["base_kcal"], who),
     }
     for key, label, icon in EXTRA_SENSORS:
         states[f"{base}_{SENSOR_SUFFIX[key]}"] = (round(t[key]), {

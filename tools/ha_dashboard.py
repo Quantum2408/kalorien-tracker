@@ -79,8 +79,7 @@ def find_people(states: list[dict]) -> list[dict]:
 
 
 def build_config(people: list[dict], panel: str | None) -> dict:
-    return layout.view(f"/{panel}" if panel else None, [
-        layout.person_sections(p["base"], p["name"], p["kcal_goal"], p["vb_goal"], p["kraft_goal"]) for p in people])
+    return layout.view(f"/{panel}" if panel else None, people)
 
 
 class HAWebSocket:
