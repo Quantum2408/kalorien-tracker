@@ -19,7 +19,8 @@ Gramm und Nährwerte (kcal, Eiweiß, KH, Fett, Ballaststoffe, Zucker). Leitidee:
 - `kalorien/config.yaml` – Add-on-Manifest. **Bei jeder Änderung `version` erhöhen** (sonst kein Update in HA)
   und den Cache-Parameter `?v=` in `kalorien/app/static/index.html` mitziehen.
 - `kalorien/app/main.py` – FastAPI. Läuft hinter HA-Ingress (Port 8099); akzeptiert nur Anfragen von
-  `172.30.32.2`. Nutzer = HA-Benutzer aus den Headern `X-Remote-User-*` (UTF-8 aus Latin-1 zurückdekodieren).
+  `172.30.32.2` (darum uvicorn im Dockerfile mit `--no-proxy-headers`, sonst steht dort die Client-IP aus
+  `X-Forwarded-For` und alles endet mit 403). Nutzer = HA-Benutzer aus den Headern `X-Remote-User-*` (UTF-8 aus Latin-1 zurückdekodieren).
 - `kalorien/app/db.py` – SQLite in `/data/kalorien.db`, Fotos in `/data/photos`.
 - `kalorien/app/ai.py` – Gemini-REST-Aufruf mit JSON-Schema; Fallback auf neuestes `gemini-X-flash`, falls das
   Modell 404 liefert.
