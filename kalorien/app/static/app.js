@@ -8,7 +8,7 @@ const MEALS = { fruehstueck: "Frühstück", mittag: "Mittagessen", abend: "Abend
 const MEAL_ICON = { fruehstueck: "☕", mittag: "🍝", abend: "🍲", snack: "🍎" };
 const PREPS = { selbst: "Selbst gekocht", fertig: "Fertigware", restaurant: "Restaurant" };
 const PLATES = { "": "egal", "20": "klein ~20 cm", "26": "normal ~26 cm", "30": "groß ~30 cm" };
-const ACT = { sitzend: "Sitzend (Büro, wenig Bewegung)", leicht: "Leicht aktiv (1–3× Sport/Woche)", mittel: "Mittel (3–5× Sport/Woche)", aktiv: "Aktiv (täglich Sport / körperl. Arbeit)", sehr_aktiv: "Sehr aktiv (Leistungssport)" };
+const ACT = { sitzend: "Alltag ohne Sport (empfohlen)", leicht: "Leicht aktiv (1–3× Sport/Woche)", mittel: "Mittel (3–5× Sport/Woche)", aktiv: "Aktiv (täglich Sport / körperl. Arbeit)", sehr_aktiv: "Sehr aktiv (Leistungssport)" };
 const GOALS = { abnehmen: "Abnehmen", halten: "Gewicht halten", zunehmen: "Zunehmen / Muskelaufbau" };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -66,7 +66,7 @@ function go(tab) {
   state.tab = tab;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   window.scrollTo(0, 0);
-  ({ today: renderToday, add: renderAdd, history: renderHistory, profile: renderProfile })[tab]();
+  ({ today: renderToday, add: renderAdd, sport: renderSport, history: renderHistory, profile: renderProfile })[tab]();
 }
 
 // ---------------- Heute ----------------
@@ -107,7 +107,8 @@ async function renderToday() {
     <div class="card">
       <div class="hero">${ring(t.kcal, g.kcal)}
         <div class="bars">
-          <div class="small muted"><b style="color:var(--text);font-size:16px">${r0(t.kcal)}</b> von ${g.kcal} kcal</div>
+          <div class="small muted"><b style="color:var(--text);font-size:16px">${r0(t.kcal)}</b> von ${g.kcal} kcal
+            ${d.sport_kcal ? `<span class="sportplus" id="toSport">inkl. +${d.sport_kcal} Sport</span>` : ""}</div>
           ${bar("protein", "Eiweiß", t.protein, g.protein, "g")}
           ${bar("carbs", "Kohlenhydrate", t.carbs, g.carbs, "g")}
           ${bar("fat", "Fett", t.fat, g.fat, "g")}
@@ -137,6 +138,7 @@ async function renderToday() {
   $("#prev").onclick = () => { state.day = shiftDay(state.day, -1); renderToday(); };
   $("#next").onclick = () => { state.day = shiftDay(state.day, 1); renderToday(); };
   $("#first")?.addEventListener("click", () => go("add"));
+  $("#toSport")?.addEventListener("click", () => go("sport"));
   view.querySelectorAll(".entry").forEach((row) => {
     const e = d.entries.find((x) => x.id == row.dataset.id);
     row.querySelector('[data-act="edit"]').onclick = () => openEditor(e);
@@ -465,6 +467,238 @@ async function saveDraft() {
   } catch (e) { toast(e.message, true); $("#save").disabled = false; }
 }
 
+// ---------------- Sport ----------------
+const KIND_ICON = { vb_hobby: "🏐", vb_leistung: "🏐", vb_spiel: "🏆", kraft: "🏋", athletik: "⚡", frei: "🏃" };
+const KIND_SHORT = { vb_hobby: "Hobbytraining", vb_leistung: "Leistungstraining", vb_spiel: "Spiel/Turnier",
+                     kraft: "Kraft (Gym)", athletik: "Athletik/Sprung", frei: "Sonstiges" };
+const RPE_TXT = ["", "sehr leicht", "sehr leicht", "leicht", "leicht", "mittel", "mittel", "hart", "hart", "sehr hart", "maximal"];
+
+function nowTime() { const d = new Date(); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
+function newWorkout() {
+  const last = newWorkout.lastKind || "vb_leistung";
+  return { kind: last, minutes: last.startsWith("vb") ? 120 : 60, rpe: 6, day: state.day,
+           time: state.day === localDay() ? nowTime() : "18:00", note: "", description: "", met: null };
+}
+// gleiche Formel wie im Backend (sport.py): (MET * (0.6 + 0.08*RPE) - 1) * kg * h
+const sportKcal = (met, min, rpe, kg) => Math.max(0, Math.round((met * (0.6 + 0.08 * rpe) - 1) * kg * min / 60));
+
+function progress(label, value, goal, unit, color = "--accent") {
+  if (!goal) return `<div class="bar"><div class="lbl"><span>${label}</span><span class="muted">${value} ${unit}</span></div></div>`;
+  const pct = Math.min(100, (value / goal) * 100);
+  return `<div class="bar"><div class="lbl"><span>${label}</span>
+    <span class="${value >= goal ? "ok" : "muted"}">${value} / ${goal} ${unit}${value >= goal ? " ✓" : ""}</span></div>
+    <div class="track"><div class="fill" style="width:${pct}%;background:var(${color})"></div></div></div>`;
+}
+
+async function renderSport() {
+  // lädt die Daten des Tages; Eingaben im Formular zeichnen danach nur mit drawSport() neu (kein Springen)
+  if (!state.workout) state.workout = newWorkout();
+  if (!state.workout.editId) state.workout.day = state.day;
+  view.innerHTML = `<div class="spinner"></div>`;
+  let s;
+  try { s = await api("sport?date=" + state.day); } catch (e) { view.innerHTML = `<div class="card">${esc(e.message)}</div>`; return; }
+  if (state.tab !== "sport") return;
+  state.sport = s;
+  drawSport();
+}
+
+function drawSport() {
+  const s = state.sport, w = state.workout;
+  const wk = s.week;
+  const kindChips = Object.keys(s.kinds).map((k) =>
+    `<button class="chip ${w.kind === k ? "on" : ""}" data-kind="${k}">${KIND_ICON[k]} ${KIND_SHORT[k]}</button>`).join("");
+  const met = w.kind === "frei" ? w.met : s.kinds[w.kind].met;
+  const preview = met ? sportKcal(met, w.minutes, w.rpe, s.weight) : null;
+
+  view.innerHTML = `
+    <div class="daynav">
+      <button class="iconbtn" id="prev" aria-label="Vorheriger Tag">‹</button>
+      <div class="d">${prettyDay(state.day)}</div>
+      <button class="iconbtn" id="next" aria-label="Nächster Tag" ${state.day >= localDay() ? "disabled" : ""}>›</button>
+    </div>
+    ${s.activity !== "sitzend" ? `<div class="card hint">
+      <b>Tipp:</b> In deinem Profil ist die Aktivität „${esc(ACT[s.activity] || s.activity)}“ eingestellt. Damit steckt Sport
+      schon pauschal im Tagesziel und würde doppelt zählen.
+      <div style="margin-top:10px"><button class="btn small primary" id="fixAct">Auf „Alltag ohne Sport“ umstellen</button></div></div>` : ""}
+    ${!s.weight_set ? `<div class="card hint">Ohne Gewicht im Profil rechne ich mit ${s.weight} kg. Trag dein Gewicht unter „Profil“ ein, dann wird's genauer.</div>` : ""}
+
+    <div class="card">
+      <div class="row spread"><h3 style="margin:0">Training</h3>
+        <div class="sportsum"><b>${s.totals.kcal}</b> kcal · ${s.totals.minutes} min</div></div>
+      ${s.workouts.length ? s.workouts.map((x) => `
+        <div class="entry" data-wid="${x.id}">
+          <div class="thumb">${KIND_ICON[x.kind] || "🏃"}</div>
+          <div class="grow" data-act="edit">
+            <div class="t">${esc(x.kind === "frei" ? x.title : KIND_SHORT[x.kind] || x.title)}</div>
+            <div class="small muted">${x.time ? x.time + " · " : ""}${x.minutes} min · RPE ${x.rpe}${x.note ? " · " + esc(x.note) : ""}</div>
+          </div>
+          <div class="k">${r0(x.kcal)}</div>
+          <button class="iconbtn" data-act="menu" aria-label="Optionen">⋮</button>
+        </div>`).join("") : `<p class="small muted" style="margin:8px 0 0">Noch keine Einheit an diesem Tag.</p>`}
+    </div>
+
+    <div class="card">
+      <h3>Diese Woche <span class="small muted">(${prettyDay(wk.start)} – ${prettyDay(wk.end)})</span></h3>
+      <div class="bars">
+        ${progress("🏐 Volleyball", wk.volleyball_h, wk.volleyball_goal_h, "h")}
+        ${progress("🏋 Kraft / Athletik", wk.kraft_units, wk.kraft_goal, "Einheiten", "--fat")}
+      </div>
+      <p class="small muted" style="margin:10px 0 0">${wk.minutes} min Training · ${wk.kcal} kcal extra verbrannt
+        ${!wk.volleyball_goal_h && !wk.kraft_goal ? " · Wochenziele kannst du unter „Profil“ setzen." : ""}</p>
+    </div>
+
+    ${s.templates.length && !w.editId ? `<h2>Schnell eintragen</h2>
+      <div class="chips" style="margin-bottom:6px">${s.templates.map((t) =>
+        `<button class="chip" data-tpl="${t.id}">${KIND_ICON[t.kind] || "🏃"} ${esc(t.title)}</button>`).join("")}</div>` : ""}
+
+    <h2>${w.editId ? "Einheit bearbeiten" : "Einheit eintragen"}</h2>
+    <div class="card">
+      <label class="f" style="margin-top:0">Art</label>
+      <div class="chips">${kindChips}</div>
+      ${w.kind === "frei" ? `<label class="f" for="wdesc">Was hast du gemacht?</label>
+        <input type="text" id="wdesc" value="${esc(w.description)}" placeholder="z. B. Joggen, Radfahren, Beachvolleyball">` : ""}
+
+      <label class="f">Dauer <span class="small">${w.kind === "vb_spiel" ? "(ganze Zeit in der Halle inkl. Einspielen und Pausen)" : ""}</span></label>
+      <div class="row">
+        <div class="stepper">
+          <button data-min="-15" aria-label="15 Minuten weniger">−</button>
+          <input type="number" inputmode="numeric" id="wmin" value="${w.minutes}" aria-label="Minuten">
+          <button data-min="15" aria-label="15 Minuten mehr">+</button>
+        </div>
+        <span class="muted">min</span>
+        <div class="chips grow" style="justify-content:flex-end;flex-wrap:nowrap;gap:4px">${[60, 90, 120].map((m) =>
+          `<button class="chip small ${w.minutes === m ? "on" : ""}" data-setmin="${m}">${m}</button>`).join("")}</div>
+      </div>
+
+      <label class="f">Anstrengung (RPE): <b style="color:var(--text)">${w.rpe} – ${RPE_TXT[w.rpe]}</b></label>
+      <div class="rpe">${Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
+        `<button class="${w.rpe === n ? "on" : ""}" data-rpe="${n}" style="--h:${n}">${n}</button>`).join("")}</div>
+
+      <div class="fgrid">
+        <div><label class="f" for="wday">Tag</label><input type="date" id="wday" value="${w.day}" max="${localDay()}"></div>
+        <div><label class="f" for="wtime">Uhrzeit</label><input type="time" id="wtime" value="${w.time}"></div>
+      </div>
+      <label class="f" for="wnote">Notiz <span class="small">(optional)</span></label>
+      <input type="text" id="wnote" value="${esc(w.note)}" placeholder="z. B. viel Sprungtraining, Block">
+
+      <div class="kcalpreview">${preview !== null ? `≈ <b>${preview}</b> kcal zusätzlich verbrannt`
+        : `kcal schätzt die KI beim Eintragen`}</div>
+    </div>
+    <button class="btn primary block" id="wsave">${w.editId ? "Änderungen speichern" : "✓ Eintragen"}</button>
+    <div class="row" style="justify-content:center;margin-top:10px">
+      <button class="btn ghost small" id="wtpl">⭐ Als Vorlage merken</button>
+      ${w.editId ? `<button class="btn ghost small" id="wcancel">Abbrechen</button>` : ""}
+    </div>
+    <p class="small muted center" style="margin-top:14px">Berechnung: Gewicht ${s.weight} kg × Dauer × Belastung der Sportart,
+      angepasst über RPE. Gezählt wird nur, was du <i>zusätzlich</i> zum Grundbedarf verbrennst.</p>`;
+
+  const rerender = () => drawSport();
+  $("#prev").onclick = () => { state.day = shiftDay(state.day, -1); renderSport(); };
+  $("#next").onclick = () => { state.day = shiftDay(state.day, 1); renderSport(); };
+  $("#fixAct")?.addEventListener("click", async () => {
+    try { await send("me/activity", { activity: "sitzend" }, "PUT"); toast("Umgestellt – Sport wird jetzt extra gezählt"); renderSport(); }
+    catch (e) { toast(e.message, true); }
+  });
+  view.querySelectorAll("[data-kind]").forEach((b) => (b.onclick = () => {
+    if (w.kind !== b.dataset.kind) { w.kind = b.dataset.kind; w.met = null; }
+    rerender();
+  }));
+  view.querySelectorAll("[data-min]").forEach((b) => (b.onclick = () => { w.minutes = Math.max(5, w.minutes + +b.dataset.min); rerender(); }));
+  view.querySelectorAll("[data-setmin]").forEach((b) => (b.onclick = () => { w.minutes = +b.dataset.setmin; rerender(); }));
+  view.querySelectorAll("[data-rpe]").forEach((b) => (b.onclick = () => { w.rpe = +b.dataset.rpe; rerender(); }));
+  $("#wmin").onchange = (e) => { w.minutes = Math.max(1, Math.round(+e.target.value || 0)); rerender(); };
+  $("#wday").onchange = (e) => {
+    w.day = e.target.value || localDay();
+    if (!w.editId) { state.day = w.day; renderSport(); }  // Ansicht springt mit auf den gewählten Tag
+  };
+  $("#wtime").onchange = (e) => (w.time = e.target.value);
+  $("#wnote").oninput = (e) => (w.note = e.target.value);
+  $("#wdesc")?.addEventListener("input", (e) => { w.description = e.target.value; w.met = null; });
+  $("#wsave").onclick = saveWorkout;
+  $("#wtpl").onclick = saveTemplate;
+  $("#wcancel")?.addEventListener("click", () => { state.workout = null; renderSport(); });
+  view.querySelectorAll("[data-tpl]").forEach((b) => (b.onclick = () => useTemplate(+b.dataset.tpl)));
+  view.querySelectorAll("[data-wid]").forEach((row) => {
+    const x = s.workouts.find((y) => y.id == row.dataset.wid);
+    row.querySelector('[data-act="edit"]').onclick = () => editWorkout(x);
+    row.querySelector('[data-act="menu"]').onclick = () => workoutMenu(x);
+  });
+}
+
+function workoutBody() {
+  const w = state.workout;
+  return { day: w.day, time: w.time || "", kind: w.kind, minutes: w.minutes, rpe: w.rpe, note: w.note,
+           description: w.kind === "frei" ? w.description.trim() : "", met: w.kind === "frei" ? w.met : null };
+}
+
+async function saveWorkout() {
+  const w = state.workout;
+  if (w.kind === "frei" && !w.description.trim()) { toast("Bitte kurz beschreiben, was du gemacht hast", true); return; }
+  const btn = $("#wsave"); btn.disabled = true;
+  if (w.kind === "frei" && !w.met) btn.textContent = "KI schätzt …";
+  try {
+    const res = w.editId ? await send("workouts/" + w.editId, workoutBody(), "PUT") : await send("workouts", workoutBody());
+    toast(`✓ ${r0(res.kcal)} kcal${res.info ? " – " + res.info : ""}`);
+    newWorkout.lastKind = w.kind;
+    state.day = w.day; state.workout = null;
+    renderSport();
+  } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = w.editId ? "Änderungen speichern" : "✓ Eintragen"; }
+}
+
+async function saveTemplate(x = null) {
+  const src = x && x.id ? { kind: x.kind, minutes: x.minutes, rpe: x.rpe, note: x.note || "", met: x.met,
+                            title: x.kind === "frei" ? x.title : "" } : { ...workoutBody(), title: "" };
+  if (src.kind === "frei" && !src.met) { toast("„Sonstiges“ bitte erst eintragen, dann über ⋮ als Vorlage merken", true); return; }
+  const name = (src.kind === "frei" ? src.title : KIND_SHORT[src.kind]) + ` ${src.minutes} min`;
+  try {
+    await send("workout-templates", { kind: src.kind, minutes: src.minutes, rpe: src.rpe, note: src.note, met: src.met,
+                                      title: `${name} · RPE ${src.rpe}` });
+    toast("⭐ Vorlage gespeichert"); renderSport();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function useTemplate(id) {
+  const t = state.sport.templates.find((x) => x.id === id);
+  if (!t) return;
+  const kcal = sportKcal(t.met, t.minutes, t.rpe, state.sport.weight);
+  const choice = await sheet(`${t.title} · ≈ ${kcal} kcal`, [
+    { label: `✓ Für ${prettyDay(state.day)} eintragen`, value: "use" },
+    { label: "🗑 Vorlage löschen", value: "del", danger: true },
+  ]);
+  try {
+    if (choice === "use") {
+      await send(`workout-templates/${id}/use`, { day: state.day, time: state.day === localDay() ? nowTime() : "" });
+      toast("✓ Eingetragen"); renderSport();
+    }
+    if (choice === "del" && await ask("Vorlage löschen?", "Löschen", true)) {
+      await api("workout-templates/" + id, { method: "DELETE" }); renderSport();
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+function editWorkout(x) {
+  state.workout = { editId: x.id, kind: x.kind, minutes: x.minutes, rpe: x.rpe, day: x.day, time: x.time || "",
+                    note: x.note || "", description: x.kind === "frei" ? x.title : "", met: x.kind === "frei" ? x.met : null };
+  drawSport();
+  $("#wsave")?.scrollIntoView({ block: "center" });
+}
+
+async function workoutMenu(x) {
+  const name = x.kind === "frei" ? x.title : KIND_SHORT[x.kind];
+  const choice = await sheet(`${name} · ${r0(x.kcal)} kcal`, [
+    { label: "✎ Bearbeiten", value: "edit" },
+    { label: "⭐ Als Vorlage merken", value: "tpl" },
+    { label: "🗑 Löschen", value: "del", danger: true },
+  ]);
+  try {
+    if (choice === "edit") editWorkout(x);
+    if (choice === "tpl") await saveTemplate(x);
+    if (choice === "del" && await ask("Einheit wirklich löschen?", "Löschen", true)) {
+      await api("workouts/" + x.id, { method: "DELETE" }); toast("Gelöscht"); renderSport();
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
 // ---------------- Verlauf ----------------
 async function renderHistory(days = renderHistory.days || 14) {
   renderHistory.days = days;
@@ -474,12 +708,19 @@ async function renderHistory(days = renderHistory.days || 14) {
   if (state.tab !== "history") return;
   const byDay = Object.fromEntries(h.days.map((d) => [d.day, d]));
   const list = [];
-  for (let i = days - 1; i >= 0; i--) { const k = shiftDay(h.end, -i); list.push(byDay[k] || { day: k, kcal: 0, count: 0 }); }
+  for (let i = days - 1; i >= 0; i--) {
+    const k = shiftDay(h.end, -i);
+    const sp = h.sport[k] || { kcal: 0, minutes: 0 };
+    // Tagesziel an Sporttagen = Grundziel + Sport
+    list.push({ ...(byDay[k] || { day: k, kcal: 0, count: 0 }), sport: sp.kcal, sportMin: sp.minutes, goal: h.base_kcal + sp.kcal });
+  }
   const logged = list.filter((d) => d.count);
   const avg = (k) => (logged.length ? logged.reduce((s, d) => s + d[k], 0) / logged.length : 0);
   const g = h.targets;
-  const maxV = Math.max(g.kcal * 1.3, ...list.map((d) => d.kcal));
-  const onTarget = logged.filter((d) => d.kcal <= g.kcal * 1.05).length;
+  const maxV = Math.max(g.kcal * 1.3, ...list.map((d) => Math.max(d.kcal, d.goal)));
+  const onTarget = logged.filter((d) => d.kcal <= d.goal * 1.05).length;
+  const sportDays = list.filter((d) => d.sportMin);
+  const maxS = Math.max(300, ...list.map((d) => d.sport));
 
   view.innerHTML = `
     <div class="chips" style="margin:4px 0 12px">
@@ -488,11 +729,24 @@ async function renderHistory(days = renderHistory.days || 14) {
     <div class="card">
       <h3>Kalorien pro Tag</h3>
       <div class="chart">
-        <div class="goal" style="bottom:${(g.kcal / maxV) * 152}px" title="Ziel"></div>
-        ${list.map((d) => `<div class="col ${!d.count ? "empty" : d.kcal > g.kcal * 1.05 ? "over" : ""}"
-            style="height:${Math.max(2, (d.kcal / maxV) * 152)}px" title="${prettyDay(d.day)}: ${r0(d.kcal)} kcal"></div>`).join("")}
+        <div class="goal" style="bottom:${(h.base_kcal / maxV) * 152}px" title="Ziel"></div>
+        ${list.map((d) => `<div class="colwrap">
+            ${d.sport ? `<div class="sportgoal" style="bottom:${(d.goal / maxV) * 152}px"></div>` : ""}
+            <div class="col ${!d.count ? "empty" : d.kcal > d.goal * 1.05 ? "over" : ""}"
+            style="height:${Math.max(2, (d.kcal / maxV) * 152)}px" title="${prettyDay(d.day)}: ${r0(d.kcal)} von ${d.goal} kcal"></div></div>`).join("")}
       </div>
-      <div class="axis"><span>${prettyDay(list[0].day)}</span><span>gestrichelt = Ziel ${g.kcal} kcal</span><span>${prettyDay(list.at(-1).day)}</span></div>
+      <div class="axis"><span>${prettyDay(list[0].day)}</span><span>- - Ziel ${h.base_kcal}${sportDays.length ? " · <b style='color:var(--sport)'>—</b> mit Sport" : ""}</span><span>${prettyDay(list.at(-1).day)}</span></div>
+    </div>
+    <div class="card">
+      <h3>Sport pro Tag</h3>
+      ${sportDays.length ? `<div class="chart small">
+        ${list.map((d) => `<div class="col sport ${!d.sport ? "empty" : ""}" style="height:${Math.max(2, (d.sport / maxS) * 92)}px"
+            title="${prettyDay(d.day)}: ${d.sport} kcal, ${d.sportMin} min"></div>`).join("")}
+      </div>
+      <div class="axis"><span>${prettyDay(list[0].day)}</span><span>${prettyDay(list.at(-1).day)}</span></div>
+      <p class="small muted" style="margin-bottom:0">${sportDays.length} Trainingstage · ${sportDays.reduce((a, d) => a + d.sportMin, 0)} min ·
+        ${sportDays.reduce((a, d) => a + d.sport, 0)} kcal extra verbrannt</p>`
+      : `<p class="small muted" style="margin:0">In diesem Zeitraum noch kein Sport eingetragen.</p>`}
     </div>
     <div class="card">
       <h3>Durchschnitt <span class="small muted">(an ${logged.length} Tagen mit Einträgen)</span></h3>
@@ -536,6 +790,14 @@ async function renderProfile() {
       <label class="f">Ziel</label><select id="goal">${opt(GOALS, p.goal || "halten")}</select>
     </div>
     <div class="card">
+      <h3>Wochenziele Sport</h3>
+      <p class="small muted" style="margin-top:0">Leer lassen = kein Ziel. Fortschritt siehst du im Reiter „Sport“ und im HA-Dashboard.</p>
+      <div class="fgrid">
+        <div><label class="f">🏐 Volleyball (Std./Woche)</label><input type="number" inputmode="decimal" step="0.5" id="week_volleyball_h" value="${p.week_volleyball_h ?? ""}"></div>
+        <div><label class="f">🏋 Kraft/Athletik (Einheiten)</label><input type="number" inputmode="numeric" id="week_kraft" value="${p.week_kraft ?? ""}"></div>
+      </div>
+    </div>
+    <div class="card">
       <h3>Tagesziele</h3>
       <p class="small muted" style="margin-top:0">Leer lassen = automatisch berechnet. Eigene Werte überschreiben die Berechnung.</p>
       <div class="fgrid">${NUTR.map(([k, l, u]) => `<div><label class="f">${l} (${u})</label>
@@ -568,7 +830,8 @@ async function renderProfile() {
     view.querySelectorAll("[data-ov]").forEach((i) => { if (i.value !== "") overrides[i.dataset.ov] = +i.value; });
     try {
       await send("me/profile", { sex: $("#sex").value, age: num("age"), height_cm: num("height_cm"),
-        weight_kg: num("weight_kg"), activity: $("#activity").value, goal: $("#goal").value, overrides }, "PUT");
+        weight_kg: num("weight_kg"), activity: $("#activity").value, goal: $("#goal").value, overrides,
+        week_volleyball_h: num("week_volleyball_h"), week_kraft: num("week_kraft") === null ? null : Math.round(num("week_kraft")) }, "PUT");
       toast("Gespeichert"); renderProfile();
     } catch (e) { toast(e.message, true); }
   };

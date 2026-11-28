@@ -12,7 +12,11 @@ GOAL_DELTA = {"abnehmen": -500, "halten": 0, "zunehmen": 300}
 DEFAULT_TARGETS = {"kcal": 2000, "protein": 90, "carbs": 250, "fat": 67, "fiber": 30, "sugar": 50}
 
 
-def compute_targets(profile: dict) -> dict:
+def compute_targets(profile: dict, sport_kcal: float = 0) -> dict:
+    """Tagesziele. sport_kcal (zusätzlich verbrannt) erhöht kcal, Kohlenhydrate (70 %) und Fett (30 %).
+
+    "tdee" ist der Verbrauch ohne Ziel-Zu-/Abschlag, "verbrauch" = tdee + Sport (für die Bilanz).
+    """
     try:
         sex = profile.get("sex", "w")
         age = float(profile["age"])
@@ -20,6 +24,7 @@ def compute_targets(profile: dict) -> dict:
         weight = float(profile["weight_kg"])
     except (KeyError, TypeError, ValueError):
         targets = dict(DEFAULT_TARGETS)
+        tdee = DEFAULT_TARGETS["kcal"]
     else:
         bmr = 10 * weight + 6.25 * height - 5 * age + (5 if sex == "m" else -161)
         tdee = bmr * ACTIVITY.get(profile.get("activity", "leicht"), 1.375)
@@ -40,4 +45,11 @@ def compute_targets(profile: dict) -> dict:
                 targets[k] = round(float(v))
             except ValueError:
                 pass
-    return {"targets": targets, "computed": computed}
+    sport_kcal = max(0, round(sport_kcal or 0))
+    base_kcal = targets["kcal"]
+    if sport_kcal:
+        targets["kcal"] += sport_kcal
+        targets["carbs"] += round(sport_kcal * 0.7 / 4)
+        targets["fat"] += round(sport_kcal * 0.3 / 9)
+    return {"targets": targets, "computed": computed, "base_kcal": base_kcal, "sport_kcal": sport_kcal,
+            "tdee": round(tdee), "verbrauch": round(tdee) + sport_kcal}

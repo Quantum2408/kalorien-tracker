@@ -3,7 +3,8 @@
 import json
 import os
 
-from .ha import EXTRA_SENSORS, SENSOR_SUFFIX, entity_base
+from .dashboard_layout import person_sections, view
+from .ha import entity_base
 from .nutrition import compute_targets
 
 
@@ -47,58 +48,12 @@ def _scalar(v) -> str:
     return json.dumps(str(v), ensure_ascii=False)
 
 
-def _person_section(user: dict) -> dict:
-    base = entity_base(user)
-    kcal = compute_targets(user["profile"])["targets"]["kcal"]
-    who = user["display"] or user["name"]
-    return {
-        "type": "grid",
-        "cards": [
-            {"type": "heading", "heading": who, "icon": "mdi:account"},
-            {
-                "type": "gauge", "entity": f"{base}_heute", "name": "Kalorien heute",
-                "min": 0, "max": kcal,
-                "severity": {"green": 0, "yellow": round(kcal * 0.9), "red": round(kcal * 1.05)},
-                "grid_options": {"columns": "full"},
-            },
-            {"type": "tile", "entity": f"{base}_rest", "name": "Übrig"},
-            *[{"type": "tile", "entity": f"{base}_{SENSOR_SUFFIX[k]}", "name": label}
-              for k, label, _icon in EXTRA_SENSORS],
-            {
-                "type": "statistics-graph", "title": "Kalorien pro Tag (30 Tage)",
-                "entities": [f"{base}_heute"], "stat_types": ["max"], "period": "day",
-                "days_to_show": 30, "chart_type": "bar", "hide_legend": True,
-                "grid_options": {"columns": "full"},
-            },
-            {
-                "type": "statistics-graph", "title": "Eiweiß pro Tag (30 Tage)",
-                "entities": [f"{base}_eiweiss"], "stat_types": ["max"], "period": "day",
-                "days_to_show": 30, "chart_type": "bar", "hide_legend": True,
-                "grid_options": {"columns": "full"},
-            },
-        ],
-    }
+def _person(user: dict) -> list[dict]:
+    p = user["profile"]
+    return person_sections(entity_base(user), user["display"] or user["name"],
+                           compute_targets(p)["targets"]["kcal"], p.get("week_volleyball_h"), p.get("week_kraft"))
 
 
 def build(users: list[dict]) -> str:
-    sections = []
-    panel = panel_path()
-    if panel:
-        sections.append({
-            "type": "grid",
-            "cards": [
-                {"type": "heading", "heading": "Erfassen", "icon": "mdi:camera"},
-                {"type": "button", "name": "Essen erfassen", "icon": "mdi:food-apple",
-                 "tap_action": {"action": "navigate", "navigation_path": panel},
-                 "grid_options": {"columns": "full"}},
-            ],
-        })
-    sections += [_person_section(u) for u in users]
-    config = {
-        "title": "Ernährung",
-        "views": [{
-            "title": "Ernährung", "path": "ernaehrung", "icon": "mdi:food-apple",
-            "type": "sections", "max_columns": 4, "sections": sections,
-        }],
-    }
+    config = view(panel_path(), [_person(u) for u in users])
     return "# Kalorien-Tracker – Dashboard (automatisch erzeugt)\n" + _yaml(config) + "\n"

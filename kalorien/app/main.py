@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, dashboard, db, ha
+from . import ai, dashboard, db, ha, sport
 from .config import DEV, INGRESS_IP, PHOTO_DIR
 from .nutrition import ACTIVITY, compute_targets
 
@@ -26,7 +26,8 @@ MEALS = ["fruehstueck", "mittag", "abend", "snack"]
 async def _sensor_loop():
     while True:
         await ha.push_all()
-        await asyncio.sleep(600)
+        # spätestens kurz nach Mitternacht neu melden, damit die Tageswerte sauber auf 0 springen
+        await asyncio.sleep(min(600, ha.seconds_to_midnight() + 5))
 
 
 def _cleanup_photos():
@@ -92,6 +93,10 @@ def _check_day(day: str) -> str:
         raise HTTPException(400, "Ungültiges Datum")
 
 
+def _targets(user: dict, day: str) -> dict:
+    return compute_targets(user["profile"], db.sport_totals(user["id"], day)["kcal"])
+
+
 # ---------- Modelle ----------
 class Item(BaseModel):
     name: str = Field(max_length=80)
@@ -133,6 +138,33 @@ class Profile(BaseModel):
     activity: str = "leicht"
     goal: str = "halten"
     overrides: dict[str, float | None] = {}
+    week_volleyball_h: float | None = Field(None, ge=0, le=60)
+    week_kraft: int | None = Field(None, ge=0, le=21)
+
+
+class WorkoutIn(BaseModel):
+    day: str
+    time: str = Field("", max_length=5)
+    kind: str
+    minutes: float = Field(gt=0, le=1440)
+    rpe: int = Field(5, ge=1, le=10)
+    note: str = Field("", max_length=300)
+    description: str = Field("", max_length=200)  # nur bei "frei": was wurde gemacht
+    met: float | None = Field(None, ge=1, le=25)  # bei "frei" aus Vorlage/vorheriger Schätzung
+
+
+class TemplateIn(BaseModel):
+    kind: str
+    minutes: float = Field(gt=0, le=1440)
+    rpe: int = Field(5, ge=1, le=10)
+    note: str = Field("", max_length=300)
+    title: str = Field("", max_length=80)
+    met: float | None = Field(None, ge=1, le=25)
+
+
+class TemplateUse(BaseModel):
+    day: str
+    time: str = Field("", max_length=5)
 
 
 # ---------- API ----------
@@ -149,6 +181,17 @@ def save_profile(p: Profile, user=Depends(current_user)):
     db.save_profile(user["id"], profile)
     _refresh_sensors(user)
     return {"profile": profile, **compute_targets(profile)}
+
+
+@app.put("/api/me/activity")
+def set_activity(body: dict, user=Depends(current_user)):
+    # Schnellumstellung aus dem Sport-Reiter (z. B. auf "sitzend" = Alltag ohne Sport)
+    if body.get("activity") not in ACTIVITY:
+        raise HTTPException(400, "Unbekannte Aktivität")
+    profile = {**user["profile"], "activity": body["activity"]}
+    db.save_profile(user["id"], profile)
+    _refresh_sensors(user)
+    return {"profile": profile}
 
 
 @app.post("/api/analyze")
@@ -193,7 +236,7 @@ async def analyze(
 def day(date: str, user=Depends(current_user)):
     d = _check_day(date)
     return {"date": d, "entries": db.entries_for_day(user["id"], d),
-            "totals": db.day_totals(user["id"], d), **compute_targets(user["profile"])}
+            "totals": db.day_totals(user["id"], d), "sport": db.sport_totals(user["id"], d), **_targets(user, d)}
 
 
 @app.post("/api/entries")
@@ -229,9 +272,121 @@ def history(days: int = 30, end: str | None = None, user=Depends(current_user)):
     days = max(1, min(days, 366))
     end_d = dt.date.fromisoformat(_check_day(end)) if end else dt.date.fromisoformat(ha.today())
     start_d = end_d - dt.timedelta(days=days - 1)
-    return {"start": start_d.isoformat(), "end": end_d.isoformat(),
-            "days": db.history(user["id"], start_d.isoformat(), end_d.isoformat()),
-            **compute_targets(user["profile"])}
+    s, e = start_d.isoformat(), end_d.isoformat()
+    # "sport" pro Tag: verbrannte kcal und Minuten; das Tagesziel ist an solchen Tagen base_kcal + sport.kcal
+    return {"start": s, "end": e, "days": db.history(user["id"], s, e),
+            "sport": db.sport_history(user["id"], s, e), **compute_targets(user["profile"])}
+
+
+# ---------- Sport ----------
+def _kind(kind: str) -> tuple:
+    if kind not in sport.KINDS:
+        raise HTTPException(400, "Unbekannte Sportart")
+    return sport.KINDS[kind]
+
+
+def _clock(t: str) -> str:
+    try:
+        return dt.time.fromisoformat(t).strftime("%H:%M") if t else ""
+    except ValueError:
+        raise HTTPException(400, "Ungültige Uhrzeit")
+
+
+async def _workout_values(w: WorkoutIn, user: dict) -> dict:
+    name, met, _group = _kind(w.kind)
+    title, info = name, ""
+    if w.kind == "frei":
+        desc = w.description.strip()
+        if w.met:
+            met, title = w.met, desc or name
+        else:
+            if not desc:
+                raise HTTPException(400, "Bitte kurz beschreiben, was du gemacht hast")
+            try:
+                est = await ai.estimate_met(desc)
+            except ai.AIError as e:
+                raise HTTPException(502, str(e))
+            met, title, info = est["met"], est["title"], est["note"]
+    return {"day": _check_day(w.day), "time": _clock(w.time), "kind": w.kind, "title": title[:80],
+            "minutes": round(w.minutes), "rpe": w.rpe, "met": met, "note": w.note.strip(),
+            "kcal": sport.kcal(met, w.minutes, w.rpe, sport.weight_of(user["profile"])), "info": info}
+
+
+@app.get("/api/sport")
+def sport_day(date: str, user=Depends(current_user)):
+    d = _check_day(date)
+    ws, we = sport.week_bounds(d)
+    week = db.workouts_between(user["id"], ws, we)
+    p = user["profile"]
+    return {
+        "date": d, "workouts": [w for w in week if w["day"] == d], "totals": db.sport_totals(user["id"], d),
+        "week": {"start": ws, "end": we, **sport.week_stats(week, p)},
+        "templates": db.templates(user["id"]),
+        "kinds": {k: {"name": v[0], "met": v[1], "group": v[2]} for k, v in sport.KINDS.items()},
+        "weight": sport.weight_of(p), "weight_set": bool(p.get("weight_kg")),
+        "activity": p.get("activity", "leicht"),
+    }
+
+
+@app.post("/api/workouts")
+async def add_workout(w: WorkoutIn, user=Depends(current_user)):
+    v = await _workout_values(w, user)
+    wid = db.add_workout(user["id"], v)
+    _refresh_sensors(user)
+    return {**db.get_workout(user["id"], wid), "info": v["info"]}
+
+
+@app.put("/api/workouts/{wid}")
+async def update_workout(wid: int, w: WorkoutIn, user=Depends(current_user)):
+    old = db.get_workout(user["id"], wid)
+    if not old:
+        raise HTTPException(404, "Einheit nicht gefunden")
+    if w.kind == "frei" and not w.met and old["kind"] == "frei" and w.description.strip() == old["title"]:
+        w.met = old["met"]  # Beschreibung unverändert -> nicht neu schätzen
+    v = await _workout_values(w, user)
+    db.update_workout(user["id"], wid, v)
+    _refresh_sensors(user)
+    return db.get_workout(user["id"], wid)
+
+
+@app.delete("/api/workouts/{wid}")
+def delete_workout(wid: int, user=Depends(current_user)):
+    db.delete_workout(user["id"], wid)
+    _refresh_sensors(user)
+    return {"ok": True}
+
+
+@app.post("/api/workout-templates")
+def add_template(t: TemplateIn, user=Depends(current_user)):
+    name, met, _group = _kind(t.kind)
+    if t.kind == "frei":
+        if not t.met:
+            raise HTTPException(400, "Sonstiges bitte erst eintragen, dann als Vorlage merken")
+        met = t.met
+    title = t.title.strip() or f"{name} {round(t.minutes)} min"
+    tid = db.add_template(user["id"], {"title": title[:80], "kind": t.kind, "minutes": round(t.minutes),
+                                       "rpe": t.rpe, "met": met, "note": t.note.strip()})
+    return db.get_template(user["id"], tid)
+
+
+@app.post("/api/workout-templates/{tid}/use")
+def use_template(tid: int, body: TemplateUse, user=Depends(current_user)):
+    t = db.get_template(user["id"], tid)
+    if not t:
+        raise HTTPException(404, "Vorlage nicht gefunden")
+    v = {"day": _check_day(body.day), "time": _clock(body.time), "kind": t["kind"],
+         "title": t["title"] if t["kind"] == "frei" else sport.KINDS.get(t["kind"], (t["title"],))[0],
+         "minutes": t["minutes"], "rpe": t["rpe"], "met": t["met"], "note": t["note"] or "",
+         "kcal": sport.kcal(t["met"], t["minutes"], t["rpe"], sport.weight_of(user["profile"]))}
+    wid = db.add_workout(user["id"], v)
+    _refresh_sensors(user)
+    return db.get_workout(user["id"], wid)
+
+
+@app.delete("/api/workout-templates/{tid}")
+def delete_template(tid: int, user=Depends(current_user)):
+    db.delete_template(user["id"], tid)
+    return {"ok": True}
 
 
 @app.get("/api/favorites")

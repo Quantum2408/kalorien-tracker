@@ -12,7 +12,9 @@ Gramm und Nährwerte (kcal, Eiweiß, KH, Fett, Ballaststoffe, Zucker). Leitidee:
 - Proxmox mit **HA OS**, HA im Heimnetz unter `http://192.168.178.109:8123`.
 - Von unterwegs nur per **WireGuard**, also keine öffentliche URL. Handy: **Android** mit HA-Companion-App.
 - KI: **Gemini-API, kostenloses Kontingent** (vom Nutzer so gewünscht). Key steht nur in den Add-on-Optionen.
-- Das Add-on ist installiert (Stand v0.1.0/0.2.0); ob v0.2.0 schon aktualisiert wurde, beim Nutzer nachfragen.
+- Add-on-Slug in HA: `f071afcb_kalorien` (Panel `/f071afcb_kalorien`). Dashboard „Ernährung“ liegt unter
+  `/kalorien-dashboard/ernaehrung` und wird mit `tools/ha_dashboard.py` neu aufgebaut (Token in `%USERPROFILE%\.ha_token`).
+- Nutzer spielt **semiprofessionell Volleyball** (Hobby- und Leistungstraining, Spiele) und macht Kraft/Athletik.
 
 ## Aufbau
 - `repository.yaml` – HA-Add-on-Repository (Repo muss öffentlich bleiben, sonst kann HA es nicht laden).
@@ -26,6 +28,13 @@ Gramm und Nährwerte (kcal, Eiweiß, KH, Fett, Ballaststoffe, Zucker). Leitidee:
   Modell 404 liefert.
 - `kalorien/app/ha.py` – pusht Sensoren über `http://supervisor/core/api/states` (pro Person
   `sensor.kalorien_<username>_heute|_rest|_eiweiss|_kohlenhydrate|_fett|_ballaststoffe|_zucker`).
+- `kalorien/app/sport.py` – Sportarten, MET-Werte und kcal-Formel: `(MET × (0.6 + 0.08·RPE) − 1) × kg × h`
+  (nur Mehrverbrauch über Ruhe). „Sonstiges“ lässt Gemini den MET-Wert schätzen (`ai.estimate_met`).
+  Sport-kcal erhöhen das Tagesziel (`compute_targets(profile, sport_kcal)`); dazu soll die Profil-Aktivität
+  „sitzend“ (= „Alltag ohne Sport“) sein, sonst zählt Sport doppelt – der Sport-Reiter weist darauf hin.
+  Wochenziele im Profil: `week_volleyball_h`, `week_kraft`. Die JS-Vorschau in `app.js` (`sportKcal`) nutzt dieselbe Formel.
+- `kalorien/app/dashboard_layout.py` – Aufbau des HA-Dashboards pro Person, ohne Abhängigkeiten; genutzt von
+  `dashboard.py` (Dashboard-Code in der App) und `tools/ha_dashboard.py`.
 - `kalorien/app/dashboard.py` – erzeugt Dashboard-YAML (in der App unter Profil → Dashboard-Code).
 - `kalorien/app/static/` – Oberfläche in reinem HTML/CSS/JS, ohne Build-Schritt. Nur relative URLs (`api/...`),
   wegen Ingress. **Keine `alert/confirm/prompt`** (funktionieren in der HA-App nicht zuverlässig), eigenes
@@ -40,22 +49,17 @@ KALORIEN_DEV=1 DATA_DIR=/tmp/kal GEMINI_API_KEY=... python -m uvicorn app.main:a
 `KALORIEN_DEV=1` schaltet die Ingress-Prüfung ab (Testnutzer „dev“). Ohne echten Key kann
 `GEMINI_API_BASE` auf einen Mock-Server zeigen.
 
-## Offene Aufgabe: Dashboard in HA anlegen
-Der Nutzer will, dass Claude das Dashboard direkt in HA einrichtet. Ablauf auf einem Rechner im Heimnetz:
-1. Nutzer erstellt in HA **Profil → Sicherheit → Langzeit-Zugriffstoken** und speichert ihn in `~/.ha_token`
-   (bzw. `%USERPROFILE%\.ha_token` unter Windows). **Token/Passwörter nie im Chat erfragen oder ausgeben.**
-2. `pip install websockets`
-3. Erst `python tools/ha_dashboard.py --url http://192.168.178.109:8123 --dry-run`, dann ohne `--dry-run`.
-4. Ergebnis im Browser prüfen (falls Claude in Chrome verfügbar). Wenn der Panel-Pfad des Add-ons von
-   `<hash>_kalorien` abweicht, `panel_path()` in `kalorien/app/dashboard.py` entsprechend korrigieren.
+## Dashboard in HA neu aufbauen
+Auf dem Windows-PC des Nutzers (Heimnetz): `python tools/ha_dashboard.py --url http://192.168.178.109:8123`
+(vorher mit `--dry-run` prüfen; braucht `pip install websockets`). Personen werden über ihre Sensoren gefunden,
+also erst nach dem ersten Öffnen der App. **Token/Passwörter nie im Chat erfragen oder ausgeben.**
+Pushen nach GitHub geht über den Git Credential Manager (Browser-Anmeldung, im Terminal-Panel starten).
 
 ## Noch nicht im echten Betrieb verifiziert
-- Echte Gemini-Antwort (Modellname `gemini-flash-latest` + Fallback).
+- Echte Gemini-Antwort (Modellname `gemini-flash-latest` + Fallback), auch `estimate_met` für „Sonstiges“.
 - Kamera-Aufruf über `<input capture>` in der HA-Android-App.
-- Panel-Pfad für den Knopf „Essen erfassen“.
+- Darstellung der Statistik-Karten im HA-Dashboard (brauchen ein paar Tage Daten).
 
 ## Ideen für später
-- **Sportteil** (vom Nutzer gewünscht): Aktivitäten erfassen, verbrauchte kcal erhöhen das Tagesziel; eigener
-  Tab + Sensoren + Sektion im Dashboard.
 - Barcode-Scan für Fertigware über Open Food Facts.
 - Gewichtsverlauf; abendliche HA-Erinnerung, wenn noch nichts eingetragen ist.

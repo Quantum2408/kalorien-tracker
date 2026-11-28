@@ -114,11 +114,7 @@ async def _pick_model(client: httpx.AsyncClient, key: str) -> str:
 
 async def analyze(image: bytes | None, mime: str, description: str, prep: str,
                   plate: str, correction: str, previous: str) -> dict:
-    global _resolved_model
-    key = OPTIONS.get("gemini_api_key", "").strip()
-    if not key:
-        raise AIError("Kein Gemini-API-Key hinterlegt. Bitte in den Add-on-Optionen eintragen.")
-
+    key = _key()
     lines = []
     if description:
         lines.append(f"Beschreibung des Nutzers: {description}")
@@ -138,13 +134,25 @@ async def analyze(image: bytes | None, mime: str, description: str, prep: str,
         parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(image).decode()}})
     parts.append({"text": "\n".join(lines) or "Schätze diese Mahlzeit."})
 
+    return _clean(await _generate(key, SYSTEM, parts, SCHEMA))
+
+
+def _key() -> str:
+    key = OPTIONS.get("gemini_api_key", "").strip()
+    if not key:
+        raise AIError("Kein Gemini-API-Key hinterlegt. Bitte in den Add-on-Optionen eintragen.")
+    return key
+
+
+async def _generate(key: str, system: str, parts: list, schema: dict) -> dict:
+    global _resolved_model
     body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {
             "temperature": 0.2,
             "responseMimeType": "application/json",
-            "responseSchema": SCHEMA,
+            "responseSchema": schema,
         },
     }
 
@@ -171,7 +179,30 @@ async def analyze(image: bytes | None, mime: str, description: str, prep: str,
     try:
         cand = data["candidates"][0]
         text = "".join(p.get("text", "") for p in cand["content"]["parts"] if not p.get("thought"))
-        return _clean(json.loads(text))
+        return json.loads(text)
     except (KeyError, IndexError, json.JSONDecodeError):
         log.error("Unerwartete Gemini-Antwort: %s", json.dumps(data)[:800])
         raise AIError("Die KI-Antwort konnte nicht gelesen werden. Bitte nochmal versuchen.")
+
+
+SPORT_SYSTEM = """Du schätzt für eine Kalorien-App den MET-Wert einer Sport- oder Bewegungsaktivität
+(Compendium of Physical Activities). Gib den MET-Wert für eine MITTLERE Anstrengung dieser Aktivität an
+(gefühlte Anstrengung 5 von 10); die App rechnet die Intensität selbst ein.
+"title": kurzer deutscher Name der Aktivität, z. B. "Joggen", "Radfahren", "Schwimmen (Kraul)".
+"note": höchstens ein kurzer Satz, sonst leer."""
+
+SPORT_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"title": {"type": "STRING"}, "met": {"type": "NUMBER"}, "note": {"type": "STRING"}},
+    "required": ["title", "met"],
+}
+
+
+async def estimate_met(description: str) -> dict:
+    data = await _generate(_key(), SPORT_SYSTEM, [{"text": f"Aktivität: {description}"}], SPORT_SCHEMA)
+    try:
+        met = float(data.get("met"))
+    except (TypeError, ValueError):
+        raise AIError("Die KI konnte die Aktivität nicht einschätzen. Bitte genauer beschreiben.")
+    return {"title": str(data.get("title") or description).strip()[:80],
+            "met": round(max(1.5, min(met, 20.0)), 1), "note": str(data.get("note") or "").strip()[:200]}

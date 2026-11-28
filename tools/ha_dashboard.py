@@ -24,13 +24,19 @@ import urllib.request
 from pathlib import Path
 
 DASHBOARD_PATH = "kalorien-dashboard"  # HA verlangt einen Bindestrich im Pfad
-NUTRIENTS = [  # (Sensor-Suffix, Anzeigename)
-    ("eiweiss", "Eiweiß"),
-    ("kohlenhydrate", "Kohlenhydrate"),
-    ("fett", "Fett"),
-    ("ballaststoffe", "Ballaststoffe"),
-    ("zucker", "Zucker"),
-]
+
+
+def _load_layout():
+    # gleiches Layout wie der Dashboard-Code in der App (kalorien/app/dashboard_layout.py)
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "kalorien" / "app" / "dashboard_layout.py"
+    spec = importlib.util.spec_from_file_location("dashboard_layout", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+layout = _load_layout()
 
 
 def load_token(token_file: str | None) -> str:
@@ -39,7 +45,7 @@ def load_token(token_file: str | None) -> str:
         return tok
     f = Path(token_file or Path.home() / ".ha_token").expanduser()
     if f.exists():
-        return f.read_text().strip()
+        return f.read_text(encoding="utf-8-sig").strip()
     sys.exit(f"Kein Token gefunden. HA_TOKEN setzen oder Datei {f} anlegen.")
 
 
@@ -51,56 +57,30 @@ def get_states(url: str, token: str) -> list[dict]:
 
 def find_people(states: list[dict]) -> list[dict]:
     """Personen anhand der Sensoren sensor.kalorien_<name>_heute finden."""
+    by_id = {s["entity_id"]: s for s in states}
+    attr = lambda eid, key: (by_id.get(eid) or {}).get("attributes", {}).get(key)  # noqa: E731
     people = []
     for s in states:
         m = re.fullmatch(r"sensor\.kalorien_(.+)_heute", s["entity_id"])
-        if not m:
+        if not m or m.group(1).endswith("_sport"):  # sensor.kalorien_x_sport_heute ist kein Personen-Sensor
             continue
-        friendly = s.get("attributes", {}).get("friendly_name", "")
-        who = re.search(r"\((.+)\)\s*$", friendly)
+        base = f"sensor.kalorien_{m.group(1)}"
+        a = s.get("attributes", {})
+        who = re.search(r"\((.+)\)\s*$", a.get("friendly_name", ""))
         people.append({
-            "base": f"sensor.kalorien_{m.group(1)}",
+            "base": base,
             "name": who.group(1) if who else m.group(1),
-            "kcal_goal": int(s.get("attributes", {}).get("ziel") or 2000),
+            # Ziel ohne Sport (ältere Add-on-Versionen kennen nur "ziel")
+            "kcal_goal": int(a.get("ziel_ohne_sport") or a.get("ziel") or 2000),
+            "vb_goal": attr(f"{base}_volleyball_woche", "ziel"),
+            "kraft_goal": attr(f"{base}_kraft_woche", "ziel"),
         })
     return sorted(people, key=lambda p: p["name"].lower())
 
 
-def person_section(p: dict) -> dict:
-    base, goal = p["base"], p["kcal_goal"]
-    return {
-        "type": "grid",
-        "cards": [
-            {"type": "heading", "heading": p["name"], "icon": "mdi:account"},
-            {"type": "gauge", "entity": f"{base}_heute", "name": "Kalorien heute", "min": 0, "max": goal,
-             "severity": {"green": 0, "yellow": round(goal * 0.9), "red": round(goal * 1.05)},
-             "grid_options": {"columns": "full"}},
-            {"type": "tile", "entity": f"{base}_rest", "name": "Übrig"},
-            *[{"type": "tile", "entity": f"{base}_{suf}", "name": label} for suf, label in NUTRIENTS],
-            {"type": "statistics-graph", "title": "Kalorien pro Tag (30 Tage)", "entities": [f"{base}_heute"],
-             "stat_types": ["max"], "period": "day", "days_to_show": 30, "chart_type": "bar",
-             "hide_legend": True, "grid_options": {"columns": "full"}},
-            {"type": "statistics-graph", "title": "Eiweiß pro Tag (30 Tage)", "entities": [f"{base}_eiweiss"],
-             "stat_types": ["max"], "period": "day", "days_to_show": 30, "chart_type": "bar",
-             "hide_legend": True, "grid_options": {"columns": "full"}},
-        ],
-    }
-
-
 def build_config(people: list[dict], panel: str | None) -> dict:
-    sections = []
-    if panel:
-        sections.append({"type": "grid", "cards": [
-            {"type": "heading", "heading": "Erfassen", "icon": "mdi:camera"},
-            {"type": "button", "name": "Essen erfassen", "icon": "mdi:food-apple",
-             "tap_action": {"action": "navigate", "navigation_path": f"/{panel}"},
-             "grid_options": {"columns": "full"}},
-        ]})
-    sections += [person_section(p) for p in people]
-    return {"title": "Ernährung", "views": [{
-        "title": "Ernährung", "path": "ernaehrung", "icon": "mdi:food-apple",
-        "type": "sections", "max_columns": 4, "sections": sections,
-    }]}
+    return layout.view(f"/{panel}" if panel else None, [
+        layout.person_sections(p["base"], p["name"], p["kcal_goal"], p["vb_goal"], p["kraft_goal"]) for p in people])
 
 
 class HAWebSocket:

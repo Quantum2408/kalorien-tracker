@@ -14,6 +14,8 @@
   --fat: #6b5bb5;
   --fiber: #3c8aa8;
   --sugar: #c0457a;
+  --sport: #d9670f;
+  --sport-soft: #fdeedd;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04);
 }
 @media (prefers-color-scheme: dark) {
@@ -33,6 +35,8 @@
     --fat: #9d8fe6;
     --fiber: #6ab7d4;
     --sugar: #e27aa7;
+    --sport: #f59a4a;
+    --sport-soft: #3a2816;
     --shadow: none;
   }
 }
@@ -193,3 +197,27 @@ label.f { display: block; font-size: 14px; color: var(--muted); margin: 12px 0 6
 .sheet-btn.danger { color: var(--warn); }
 .sheet-btn.cancel { text-align: center; color: var(--muted); }
 a.btn { text-decoration: none; color: inherit; display: inline-block; }
+
+/* Sport */
+input[type=date], input[type=time] {
+  width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 10px 12px; min-height: 44px;
+}
+.sportplus { display: inline-block; margin-left: 4px; padding: 1px 8px; border-radius: 99px; background: var(--sport-soft); color: var(--sport); font-weight: 600; cursor: pointer; }
+.sportsum { font-size: 14px; color: var(--muted); }
+.sportsum b { color: var(--sport); font-size: 18px; }
+.hint { background: var(--accent-soft); border-color: transparent; font-size: 14px; }
+.ok { color: var(--accent); font-weight: 600; }
+.chip.small { padding: 5px 10px; font-size: 14px; }
+.rpe { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; }
+.rpe button {
+  border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 9px 0; cursor: pointer; font-weight: 600;
+}
+.rpe button.on { color: #fff; border-color: transparent; background: hsl(calc(130 - var(--h) * 13), 55%, 42%); }
+.kcalpreview { margin-top: 16px; padding: 12px; border-radius: 12px; background: var(--sport-soft); color: var(--sport); text-align: center; font-size: 15px; }
+.kcalpreview b { font-size: 22px; }
+.chart .colwrap { flex: 1; height: 100%; position: relative; display: flex; align-items: flex-end; }
+.chart .colwrap .col { width: 100%; }
+.chart .sportgoal { position: absolute; left: -1px; right: -1px; border-top: 2px solid var(--sport); }
+.chart.small { height: 100px; }
+.chart .col.sport { background: var(--sport); }
+.chart .col.sport.empty { background: var(--line); }

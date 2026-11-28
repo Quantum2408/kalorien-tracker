@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import db
+from . import db, sport
 from .config import HA_API, OPTIONS, SUPERVISOR_TOKEN
 from .nutrition import compute_targets
 
@@ -39,6 +39,12 @@ def today():
     return dt.datetime.now(TZ).date().isoformat()
 
 
+def seconds_to_midnight() -> float:
+    now = dt.datetime.now(TZ)
+    nxt = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(), tzinfo=TZ)
+    return max(1.0, (nxt - now).total_seconds())
+
+
 SENSOR_SUFFIX = {"protein": "eiweiss", "carbs": "kohlenhydrate", "fat": "fett",
                  "fiber": "ballaststoffe", "sugar": "zucker"}
 EXTRA_SENSORS = [
@@ -66,18 +72,51 @@ async def push_user(user: dict):
         return
     day = today()
     t = db.day_totals(user["id"], day)
-    targets = compute_targets(user["profile"])["targets"]
+    sp = db.sport_totals(user["id"], day)
+    calc = compute_targets(user["profile"], sp["kcal"])
+    targets = calc["targets"]
     who = user["display"] or user["name"]
     base = entity_base(user)
+    ws, we = sport.week_bounds(day)
+    week = sport.week_stats(db.workouts_between(user["id"], ws, we), user["profile"])
     states = {
         f"{base}_heute": (round(t["kcal"]), {
             "unit_of_measurement": "kcal", "friendly_name": f"Kalorien heute ({who})",
             "icon": "mdi:food-apple", "state_class": "measurement", "datum": day,
-            "ziel": targets["kcal"], **{k: t[k] for k in t if k != "kcal"},
+            "ziel": targets["kcal"], "ziel_ohne_sport": calc["base_kcal"], **{k: t[k] for k in t if k != "kcal"},
         }),
         f"{base}_rest": (round(targets["kcal"] - t["kcal"]), {
             "unit_of_measurement": "kcal", "friendly_name": f"Kalorien übrig ({who})",
             "icon": "mdi:scale-balance", "state_class": "measurement",
+        }),
+        # Sport und Bilanz
+        f"{base}_sport_heute": (sp["kcal"], {
+            "unit_of_measurement": "kcal", "friendly_name": f"Sport-Kalorien heute ({who})",
+            "icon": "mdi:volleyball", "state_class": "measurement", "minuten": sp["minutes"],
+            "einheiten": sp["count"],
+        }),
+        f"{base}_sport_minuten": (sp["minutes"], {
+            "unit_of_measurement": "min", "friendly_name": f"Trainingsminuten heute ({who})",
+            "icon": "mdi:timer-outline", "state_class": "measurement",
+        }),
+        f"{base}_verbrauch": (calc["verbrauch"], {
+            "unit_of_measurement": "kcal", "friendly_name": f"Verbrauch heute ({who})",
+            "icon": "mdi:fire", "state_class": "measurement",
+            "grundbedarf": calc["tdee"], "sport": sp["kcal"],
+        }),
+        f"{base}_bilanz": (round(t["kcal"] - calc["verbrauch"]), {
+            "unit_of_measurement": "kcal", "friendly_name": f"Bilanz heute ({who})",
+            "icon": "mdi:plus-minus-variant", "state_class": "measurement",
+        }),
+        f"{base}_volleyball_woche": (week["volleyball_h"], {
+            "unit_of_measurement": "h", "friendly_name": f"Volleyball diese Woche ({who})",
+            "icon": "mdi:volleyball", "state_class": "measurement", "ziel": week["volleyball_goal_h"],
+            "woche_ab": ws,
+        }),
+        f"{base}_kraft_woche": (week["kraft_units"], {
+            "unit_of_measurement": "Einheiten", "friendly_name": f"Kraft/Athletik diese Woche ({who})",
+            "icon": "mdi:dumbbell", "state_class": "measurement", "ziel": week["kraft_goal"],
+            "minuten": week["kraft_minutes"], "woche_ab": ws,
         }),
     }
     for key, label, icon in EXTRA_SENSORS:

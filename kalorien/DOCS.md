@@ -5,6 +5,12 @@
 3. Add-on starten und **In Seitenleiste anzeigen** aktivieren.
 4. Jedes Familienmitglied nutzt seinen eigenen HA-Benutzer, Adminrechte sind nicht nötig.
 
-Sensoren pro Person: `sensor.kalorien_<benutzername>_heute`, `_rest`, `_eiweiss`.
+Sensoren pro Person (`sensor.kalorien_<benutzername>_…`):
+- Essen: `_heute`, `_rest`, `_eiweiss`, `_kohlenhydrate`, `_fett`, `_ballaststoffe`, `_zucker`
+- Sport und Bilanz: `_sport_heute` (kcal), `_sport_minuten`, `_verbrauch`, `_bilanz`,
+  `_volleyball_woche` (h), `_kraft_woche` (Einheiten)
+
+Sport: Im Reiter **Sport** Art, Dauer und Anstrengung (RPE 1–10) eintragen. Die zusätzlich verbrannten kcal
+erhöhen das Tagesziel. Damit nichts doppelt zählt, im Profil die Aktivität „Alltag ohne Sport“ wählen.
 
 Ausführliche Anleitung: https://github.com/Quantum2408/kalorien-tracker

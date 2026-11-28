@@ -31,6 +31,16 @@ CREATE TABLE IF NOT EXISTS favorites (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, title TEXT,
   meal TEXT, items TEXT NOT NULL DEFAULT '[]', {_cols}, created REAL
 );
+CREATE TABLE IF NOT EXISTS workouts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, day TEXT NOT NULL, time TEXT,
+  kind TEXT NOT NULL, title TEXT, minutes REAL NOT NULL, rpe INTEGER NOT NULL,
+  met REAL NOT NULL, kcal REAL NOT NULL DEFAULT 0, note TEXT, created REAL
+);
+CREATE INDEX IF NOT EXISTS idx_workouts_user_day ON workouts(user_id, day);
+CREATE TABLE IF NOT EXISTS workout_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, title TEXT, kind TEXT NOT NULL,
+  minutes REAL NOT NULL, rpe INTEGER NOT NULL, met REAL NOT NULL, note TEXT, created REAL
+);
 """
 )
 _conn.commit()
@@ -165,6 +175,71 @@ def get_favorite(uid, fid):
 
 def delete_favorite(uid, fid):
     execute("DELETE FROM favorites WHERE id=? AND user_id=?", (fid, uid))
+
+
+# ---------- Sport ----------
+_W_COLS = "day, time, kind, title, minutes, rpe, met, kcal, note"
+
+
+def add_workout(uid, w: dict):
+    return execute(
+        f"INSERT INTO workouts(user_id, {_W_COLS}, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (uid, w["day"], w["time"], w["kind"], w["title"], w["minutes"], w["rpe"], w["met"], w["kcal"],
+         w["note"], time.time()),
+    )
+
+
+def update_workout(uid, wid, w: dict):
+    execute(
+        "UPDATE workouts SET day=?, time=?, kind=?, title=?, minutes=?, rpe=?, met=?, kcal=?, note=?"
+        " WHERE id=? AND user_id=?",
+        (w["day"], w["time"], w["kind"], w["title"], w["minutes"], w["rpe"], w["met"], w["kcal"], w["note"],
+         wid, uid),
+    )
+
+
+def get_workout(uid, wid):
+    return q("SELECT * FROM workouts WHERE id=? AND user_id=?", (wid, uid), one=True)
+
+
+def workouts_between(uid, start, end):
+    return q("SELECT * FROM workouts WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day, time, created",
+             (uid, start, end))
+
+
+def delete_workout(uid, wid):
+    execute("DELETE FROM workouts WHERE id=? AND user_id=?", (wid, uid))
+
+
+def sport_totals(uid, day):
+    r = q("SELECT COALESCE(SUM(kcal),0) AS kcal, COALESCE(SUM(minutes),0) AS minutes, COUNT(*) AS count "
+          "FROM workouts WHERE user_id=? AND day=?", (uid, day), one=True)
+    return {"kcal": round(r["kcal"]), "minutes": round(r["minutes"]), "count": r["count"]}
+
+
+def sport_history(uid, start, end):
+    rows = q("SELECT day, SUM(kcal) AS kcal, SUM(minutes) AS minutes FROM workouts "
+             "WHERE user_id=? AND day BETWEEN ? AND ? GROUP BY day", (uid, start, end))
+    return {r["day"]: {"kcal": round(r["kcal"] or 0), "minutes": round(r["minutes"] or 0)} for r in rows}
+
+
+def add_template(uid, t: dict):
+    return execute(
+        "INSERT INTO workout_templates(user_id,title,kind,minutes,rpe,met,note,created) VALUES(?,?,?,?,?,?,?,?)",
+        (uid, t["title"], t["kind"], t["minutes"], t["rpe"], t["met"], t["note"], time.time()),
+    )
+
+
+def templates(uid):
+    return q("SELECT * FROM workout_templates WHERE user_id=? ORDER BY title COLLATE NOCASE", (uid,))
+
+
+def get_template(uid, tid):
+    return q("SELECT * FROM workout_templates WHERE id=? AND user_id=?", (tid, uid), one=True)
+
+
+def delete_template(uid, tid):
+    execute("DELETE FROM workout_templates WHERE id=? AND user_id=?", (tid, uid))
 
 
 # ---------- Photos ----------
