@@ -51,7 +51,8 @@ KALORIEN_DEV=1 DATA_DIR=/tmp/kal GEMINI_API_KEY=... python -m uvicorn app.main:a
 
 ## Dashboard in HA neu aufbauen
 Auf dem Windows-PC des Nutzers (Heimnetz): `python tools/ha_dashboard.py --url http://192.168.178.109:8123`
-(vorher mit `--dry-run` prüfen; braucht `pip install websockets`). Personen werden über ihre Sensoren gefunden,
+(vorher mit `--dry-run` prüfen; braucht `pip install websockets`). **Immer mit `--ohne Claude`**: Das HA-Konto
+„Claude“ hat die App auch geöffnet, gehört aber nicht ins Dashboard (Stand 29.11.2026 nur der Nutzer „Pepe“). Personen werden über ihre Sensoren gefunden,
 also erst nach dem ersten Öffnen der App. **Token/Passwörter nie im Chat erfragen oder ausgeben.**
 Pushen nach GitHub geht über den Git Credential Manager (Browser-Anmeldung, im Terminal-Panel starten).
 

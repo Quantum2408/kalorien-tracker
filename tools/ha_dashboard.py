@@ -107,6 +107,10 @@ async def run(args):
     url = args.url.rstrip("/")
     token = load_token(args.token_file)
     people = find_people(get_states(url, token))
+    skip = {n.lower() for n in args.ohne}
+    if skip:
+        print("Ausgelassen:", ", ".join(p["name"] for p in people if p["name"].lower() in skip) or "-")
+        people = [p for p in people if p["name"].lower() not in skip]
     if not people:
         sys.exit("Keine Sensoren sensor.kalorien_*_heute gefunden. Läuft das Add-on und hat jemand die App geöffnet?")
     print("Gefundene Personen:", ", ".join(p["name"] for p in people))
@@ -142,6 +146,8 @@ def main():
     ap.add_argument("--url", required=True, help="HA-Adresse, z. B. http://192.168.178.109:8123")
     ap.add_argument("--token-file", help="Datei mit dem Langzeit-Token (Standard: ~/.ha_token)")
     ap.add_argument("--dry-run", action="store_true", help="Nur anzeigen, nichts in HA ändern")
+    ap.add_argument("--ohne", action="append", default=[], metavar="NAME",
+                    help="Person nicht ins Dashboard aufnehmen (mehrfach möglich), z. B. --ohne Claude")
     asyncio.run(run(ap.parse_args()))
 
 
