@@ -232,6 +232,14 @@ async def analyze(
     return {**result, "photo_id": pid}
 
 
+@app.get("/api/ai-check")
+async def ai_check(user=Depends(current_user)):
+    try:
+        return await ai.check()
+    except ai.AIError as e:
+        raise HTTPException(502, str(e))
+
+
 @app.get("/api/day")
 def day(date: str, user=Depends(current_user)):
     d = _check_day(date)
@@ -455,6 +463,13 @@ def ha_dashboard(user=Depends(current_user)):
     # Alle Nutzer, die die App schon einmal geöffnet haben; der aktuelle zuerst
     users = sorted(db.all_users(), key=lambda u: (u["id"] != user["id"], (u["display"] or u["name"] or "").lower()))
     return Response(dashboard.build(users), media_type="text/plain; charset=utf-8")
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    # Unerwartete Fehler: ins Protokoll schreiben und dem Nutzer einen lesbaren Grund zeigen
+    log.exception("Unerwarteter Fehler bei %s %s", request.method, request.url.path)
+    return JSONResponse({"detail": f"Interner Fehler: {type(exc).__name__}: {str(exc)[:200]}"}, status_code=500)
 
 
 @app.exception_handler(HTTPException)

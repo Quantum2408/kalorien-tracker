@@ -20,7 +20,7 @@ const r1 = (n) => Math.round((n || 0) * 10) / 10;
 async function api(path, opts = {}) {
   const r = await fetch("api/" + path, opts);
   if (!r.ok) {
-    let msg = r.statusText;
+    let msg = `${r.status} ${r.statusText}`;
     try { msg = (await r.json()).detail || msg; } catch (_) { /* leer */ }
     if (typeof msg !== "string") msg = "Eingabe ungültig";
     throw new Error(msg);
@@ -825,6 +825,12 @@ async function renderProfile() {
         <button class="btn primary" id="dashCopy" style="margin-top:8px">Kopieren</button>
       </div>
     </div>
+    <div class="card">
+      <h3>KI-Verbindung</h3>
+      <p class="small muted" style="margin-top:0">Prüft, ob der Gemini-Key funktioniert.</p>
+      <button class="btn" id="aiCheck">Verbindung testen</button>
+      <div id="aiCheckRes" class="small" style="margin-top:8px"></div>
+    </div>
     <p class="center small muted">Angemeldet als ${esc(me.name)}</p>`;
 
   $("#saveProfile").onclick = async () => {
@@ -837,6 +843,13 @@ async function renderProfile() {
         week_volleyball_h: num("week_volleyball_h"), week_kraft: num("week_kraft") === null ? null : Math.round(num("week_kraft")) }, "PUT");
       toast("Gespeichert"); renderProfile();
     } catch (e) { toast(e.message, true); }
+  };
+  $("#aiCheck").onclick = async () => {
+    const out = $("#aiCheckRes"); out.textContent = "Teste …"; out.style.color = "";
+    try {
+      const r = await api("ai-check");
+      out.textContent = `✓ Funktioniert (Modell: ${r.model})`; out.style.color = "var(--accent)";
+    } catch (e) { out.textContent = "✗ " + e.message; out.style.color = "var(--warn)"; }
   };
   $("#dashBtn").onclick = async () => {
     try {

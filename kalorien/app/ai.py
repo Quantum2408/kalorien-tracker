@@ -92,10 +92,29 @@ def _clean(data: dict) -> dict:
     }
 
 
+def _raise_for(r: httpx.Response):
+    """Fehlerantwort von Google in eine verständliche Meldung übersetzen."""
+    try:
+        err = r.json().get("error", {})
+        msg, status = str(err.get("message", "")), str(err.get("status", ""))
+    except ValueError:
+        msg, status = r.text[:200], ""
+    log.error("Gemini-Fehler %s %s: %s", r.status_code, status, msg[:500])
+    if r.status_code == 429:
+        raise AIError("Das kostenlose Gemini-Limit ist gerade erreicht. Bitte später nochmal versuchen.")
+    if "API key" in msg or status in ("UNAUTHENTICATED", "PERMISSION_DENIED") or r.status_code in (401, 403):
+        raise AIError(f"Google lehnt den API-Key ab ({msg[:120] or status}). Bitte in AI Studio "
+                      "(aistudio.google.com/apikey) einen neuen Key erstellen und in den Add-on-Optionen eintragen.")
+    if "location is not supported" in msg.lower():
+        raise AIError("Gemini ist von hier aus nicht verfügbar (Region wird nicht unterstützt).")
+    raise AIError(f"Die KI hat einen Fehler gemeldet ({r.status_code}): {msg[:160]}")
+
+
 async def _pick_model(client: httpx.AsyncClient, key: str) -> str:
     """Falls das eingestellte Modell nicht existiert: neuestes stabiles Flash-Modell suchen."""
     r = await client.get(f"{API}/models", params={"pageSize": 1000}, headers={"x-goog-api-key": key})
-    r.raise_for_status()
+    if r.status_code >= 400:
+        _raise_for(r)
     best, best_v = None, -1.0
     for m in r.json().get("models", []):
         name = m.get("name", "").removeprefix("models/")
@@ -156,32 +175,39 @@ async def _generate(key: str, system: str, parts: list, schema: dict) -> dict:
         },
     }
 
-    async with httpx.AsyncClient(timeout=90) as client:
-        model = _resolved_model or OPTIONS.get("gemini_model") or "gemini-flash-latest"
-        for attempt in range(2):
-            r = await client.post(f"{API}/models/{model}:generateContent", json=body,
-                                  headers={"x-goog-api-key": key})
-            if r.status_code == 404 and attempt == 0:
-                model = await _pick_model(client, key)
-                continue
-            break
-
-        if r.status_code == 429:
-            raise AIError("Das kostenlose Gemini-Limit ist gerade erreicht. Bitte später nochmal versuchen.")
-        if r.status_code in (400, 401, 403) and "API key" in r.text:
-            raise AIError("Der Gemini-API-Key ist ungültig.")
-        if r.status_code >= 400:
-            log.error("Gemini-Fehler %s: %s", r.status_code, r.text[:500])
-            raise AIError(f"Die KI hat einen Fehler gemeldet ({r.status_code}).")
-        _resolved_model = model
-
-    data = r.json()
     try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15)) as client:
+            model = _resolved_model or OPTIONS.get("gemini_model") or "gemini-flash-latest"
+            for attempt in range(2):
+                r = await client.post(f"{API}/models/{model}:generateContent", json=body,
+                                      headers={"x-goog-api-key": key})
+                if r.status_code == 404 and attempt == 0:
+                    log.warning("Modell %s nicht gefunden, suche Alternative", model)
+                    model = await _pick_model(client, key)
+                    continue
+                break
+    except httpx.TimeoutException:
+        log.error("Zeitüberschreitung bei Gemini")
+        raise AIError("Die KI hat zu lange gebraucht. Bitte nochmal versuchen.")
+    except httpx.HTTPError as e:
+        log.error("Keine Verbindung zu Gemini: %r", e)
+        raise AIError(f"Keine Verbindung zu Google ({type(e).__name__}). Hat Home Assistant Internet?")
+
+    if r.status_code >= 400:
+        _raise_for(r)
+    _resolved_model = model
+    log.info("Gemini-Antwort mit Modell %s", model)
+
+    try:
+        data = r.json()
         cand = data["candidates"][0]
         text = "".join(p.get("text", "") for p in cand["content"]["parts"] if not p.get("thought"))
-        return json.loads(text)
-    except (KeyError, IndexError, json.JSONDecodeError):
-        log.error("Unerwartete Gemini-Antwort: %s", json.dumps(data)[:800])
+        result = json.loads(text)
+        if not isinstance(result, dict):
+            raise ValueError("keine JSON-Objekt-Antwort")
+        return result
+    except (KeyError, IndexError, TypeError, ValueError):
+        log.error("Unerwartete Gemini-Antwort: %s", r.text[:800])
         raise AIError("Die KI-Antwort konnte nicht gelesen werden. Bitte nochmal versuchen.")
 
 
@@ -206,3 +232,10 @@ async def estimate_met(description: str) -> dict:
         raise AIError("Die KI konnte die Aktivität nicht einschätzen. Bitte genauer beschreiben.")
     return {"title": str(data.get("title") or description).strip()[:80],
             "met": round(max(1.5, min(met, 20.0)), 1), "note": str(data.get("note") or "").strip()[:200]}
+
+
+async def check() -> dict:
+    """Kleiner Verbindungstest (nur Text, kein Foto)."""
+    schema = {"type": "OBJECT", "properties": {"ok": {"type": "BOOLEAN"}}, "required": ["ok"]}
+    await _generate(_key(), "Antworte mit {\"ok\": true}.", [{"text": "Test"}], schema)
+    return {"ok": True, "model": _resolved_model}
