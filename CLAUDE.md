@@ -24,8 +24,12 @@ Gramm und Nährwerte (kcal, Eiweiß, KH, Fett, Ballaststoffe, Zucker). Leitidee:
   `172.30.32.2` (darum uvicorn im Dockerfile mit `--no-proxy-headers`, sonst steht dort die Client-IP aus
   `X-Forwarded-For` und alles endet mit 403). Nutzer = HA-Benutzer aus den Headern `X-Remote-User-*` (UTF-8 aus Latin-1 zurückdekodieren).
 - `kalorien/app/db.py` – SQLite in `/data/kalorien.db`, Fotos in `/data/photos`.
-- `kalorien/app/ai.py` – Gemini-REST-Aufruf mit JSON-Schema; Fallback auf neuestes `gemini-X-flash`, falls das
-  Modell 404 liefert.
+- `kalorien/app/ai.py` – Gemini-REST-Aufruf mit JSON-Schema. Reihenfolge: `gemini_model` (Standard
+  `gemini-flash-latest`, max. 20 s) → bei 429/5xx/Zeitüberschreitung `gemini_fallback_model` (Standard
+  `gemini-flash-lite-latest`, max. 60 s). Bei 404 wird das neueste `gemini-X-flash` gesucht.
+  Hintergrund (29.11.2026 getestet): Im Gratis-Tarif sind die großen Flash-Modelle oft überlastet (503 „high demand“
+  oder Hängen > 2 min), Flash-Lite antwortet in 1–5 s mit brauchbaren Werten. Der Key des Nutzers beginnt mit
+  „AQ.“ und funktioniert. `gemini-2.5-flash` ist für neue Nutzer abgeschaltet (404).
 - `kalorien/app/ha.py` – pusht Sensoren über `http://supervisor/core/api/states` (pro Person
   `sensor.kalorien_<username>_heute|_rest|_eiweiss|_kohlenhydrate|_fett|_ballaststoffe|_zucker`).
 - `kalorien/app/sport.py` – Sportarten, MET-Werte und kcal-Formel: `(MET × (0.6 + 0.08·RPE) − 1) × kg × h`
@@ -57,7 +61,6 @@ also erst nach dem ersten Öffnen der App. **Token/Passwörter nie im Chat erfra
 Pushen nach GitHub geht über den Git Credential Manager (Browser-Anmeldung, im Terminal-Panel starten).
 
 ## Noch nicht im echten Betrieb verifiziert
-- Echte Gemini-Antwort (Modellname `gemini-flash-latest` + Fallback), auch `estimate_met` für „Sonstiges“.
 - Kamera-Aufruf über `<input capture>` in der HA-Android-App.
 - Darstellung der Statistik-Karten im HA-Dashboard (brauchen ein paar Tage Daten).
 

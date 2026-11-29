@@ -163,41 +163,13 @@ def _key() -> str:
     return key
 
 
-async def _generate(key: str, system: str, parts: list, schema: dict) -> dict:
-    global _resolved_model
-    body = {
-        "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "responseMimeType": "application/json",
-            "responseSchema": schema,
-        },
-    }
+TRANSIENT = {429, 500, 502, 503, 504}  # überlastet / Limit -> nächstes Modell probieren
+PRIMARY_TIMEOUT = 20    # Sekunden; das große Modell hängt bei Überlast gern minutenlang
+FALLBACK_TIMEOUT = 60
+_last_model: str | None = None
 
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15)) as client:
-            model = _resolved_model or OPTIONS.get("gemini_model") or "gemini-flash-latest"
-            for attempt in range(2):
-                r = await client.post(f"{API}/models/{model}:generateContent", json=body,
-                                      headers={"x-goog-api-key": key})
-                if r.status_code == 404 and attempt == 0:
-                    log.warning("Modell %s nicht gefunden, suche Alternative", model)
-                    model = await _pick_model(client, key)
-                    continue
-                break
-    except httpx.TimeoutException:
-        log.error("Zeitüberschreitung bei Gemini")
-        raise AIError("Die KI hat zu lange gebraucht. Bitte nochmal versuchen.")
-    except httpx.HTTPError as e:
-        log.error("Keine Verbindung zu Gemini: %r", e)
-        raise AIError(f"Keine Verbindung zu Google ({type(e).__name__}). Hat Home Assistant Internet?")
 
-    if r.status_code >= 400:
-        _raise_for(r)
-    _resolved_model = model
-    log.info("Gemini-Antwort mit Modell %s", model)
-
+def _parse(r: httpx.Response) -> dict:
     try:
         data = r.json()
         cand = data["candidates"][0]
@@ -209,6 +181,65 @@ async def _generate(key: str, system: str, parts: list, schema: dict) -> dict:
     except (KeyError, IndexError, TypeError, ValueError):
         log.error("Unerwartete Gemini-Antwort: %s", r.text[:800])
         raise AIError("Die KI-Antwort konnte nicht gelesen werden. Bitte nochmal versuchen.")
+
+
+async def _generate(key: str, system: str, parts: list, schema: dict) -> dict:
+    """Erst das eingestellte Modell, bei Überlast/Zeitüberschreitung automatisch das Ausweichmodell."""
+    global _resolved_model, _last_model
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+            "responseSchema": schema,
+        },
+    }
+    headers = {"x-goog-api-key": key}
+    primary = _resolved_model or (OPTIONS.get("gemini_model") or "").strip() or "gemini-flash-latest"
+    fallback = (OPTIONS.get("gemini_fallback_model") or "").strip() or "gemini-flash-lite-latest"
+    chain = [(primary, PRIMARY_TIMEOUT)]
+    if fallback != primary:
+        chain.append((fallback, FALLBACK_TIMEOUT))
+
+    last_response: httpx.Response | None = None
+    async with httpx.AsyncClient() as client:
+        for i, (model, secs) in enumerate(chain):
+            timeout = httpx.Timeout(secs, connect=15)
+            try:
+                r = await client.post(f"{API}/models/{model}:generateContent", json=body,
+                                      headers=headers, timeout=timeout)
+                if r.status_code == 404 and i == 0:
+                    log.warning("Modell %s nicht gefunden, suche Alternative", model)
+                    model = await _pick_model(client, key)
+                    r = await client.post(f"{API}/models/{model}:generateContent", json=body,
+                                          headers=headers, timeout=timeout)
+            except httpx.ConnectError as e:
+                log.error("Keine Verbindung zu Gemini: %r", e)
+                raise AIError("Keine Verbindung zu Google. Hat Home Assistant Internet?")
+            except httpx.TimeoutException:
+                log.warning("Gemini-Modell %s: keine Antwort nach %s s", model, secs)
+                continue
+            except httpx.HTTPError as e:
+                log.warning("Gemini-Modell %s: %r", model, e)
+                continue
+
+            if r.status_code in TRANSIENT:
+                log.warning("Gemini-Modell %s: HTTP %s %s", model, r.status_code, r.text[:200])
+                last_response = r
+                continue
+            if r.status_code >= 400:
+                _raise_for(r)
+            if i == 0:
+                _resolved_model = model
+            _last_model = model
+            log.info("Gemini-Antwort mit Modell %s", model)
+            return _parse(r)
+
+    if last_response is not None and last_response.status_code == 429:
+        _raise_for(last_response)
+    raise AIError("Google ist gerade überlastet und hat nicht rechtzeitig geantwortet. "
+                  "Bitte in ein paar Minuten nochmal versuchen.")
 
 
 SPORT_SYSTEM = """Du schätzt für eine Kalorien-App den MET-Wert einer Sport- oder Bewegungsaktivität
@@ -238,4 +269,4 @@ async def check() -> dict:
     """Kleiner Verbindungstest (nur Text, kein Foto)."""
     schema = {"type": "OBJECT", "properties": {"ok": {"type": "BOOLEAN"}}, "required": ["ok"]}
     await _generate(_key(), "Antworte mit {\"ok\": true}.", [{"text": "Test"}], schema)
-    return {"ok": True, "model": _resolved_model}
+    return {"ok": True, "model": _last_model}

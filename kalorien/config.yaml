@@ -1,5 +1,5 @@
 name: Kalorien-Tracker
-version: "0.3.3"
+version: "0.3.4"
 slug: kalorien
 description: Kalorien & Nährwerte per Foto schätzen – für die ganze Familie
 url: https://github.com/Quantum2408/kalorien-tracker
@@ -17,8 +17,10 @@ homeassistant_api: true
 options:
   gemini_api_key: ""
   gemini_model: "gemini-flash-latest"
+  gemini_fallback_model: "gemini-flash-lite-latest"
   sensors: true
 schema:
   gemini_api_key: password
   gemini_model: str
+  gemini_fallback_model: str?
   sensors: bool

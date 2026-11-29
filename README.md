@@ -69,6 +69,7 @@ Wenn später jemand Neues dazukommt oder sich ein Tagesziel ändert, den Code ei
 |---|---|
 | `gemini_api_key` | dein API-Key aus AI Studio |
 | `gemini_model` | Standard `gemini-flash-latest`. Gibt es das Modell nicht, wird automatisch das neueste Flash-Modell gewählt. |
+| `gemini_fallback_model` | Standard `gemini-flash-lite-latest`. Wird automatisch genutzt, wenn das Hauptmodell überlastet ist oder nicht innerhalb von 20 s antwortet. |
 | `sensors` | HA-Sensoren an/aus |
 
 ## Updates
