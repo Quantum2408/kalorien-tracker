@@ -223,3 +223,13 @@ input[type=date], input[type=time] {
 .chart.small { height: 100px; }
 .chart .col.sport { background: var(--sport); }
 .chart .col.sport.empty { background: var(--line); }
+
+/* Foto-Auswahl: Kamera / Galerie */
+.photo-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.photo-pick .pick {
+  border: 2px dashed var(--line); background: var(--card); border-radius: 16px; padding: 18px 8px;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; min-height: 130px; justify-content: center;
+}
+.photo-pick .pick .big { font-size: 34px; line-height: 1; margin-bottom: 4px; }
+.photo-pick .pick:active { background: var(--accent-soft); border-color: var(--accent); }
+.taken { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); font-size: 14px; }

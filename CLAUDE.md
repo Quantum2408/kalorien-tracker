@@ -44,6 +44,9 @@ Gramm und Nährwerte (kcal, Eiweiß, KH, Fett, Ballaststoffe, Zucker). Leitidee:
   wegen Ingress. **Keine `alert/confirm/prompt`** (funktionieren in der HA-App nicht zuverlässig), eigenes
   `sheet()`/`ask()` verwenden.
 - `tools/ha_dashboard.py` – legt das Dashboard „Ernährung“ direkt über die HA-WebSocket-API an.
+- Foto-Auswahl (Erfassen): Knöpfe „Kamera“ (`#camInput`, mit `capture`) und „Aus Galerie“ (`#galInput`). Bei
+  Galerie-Fotos liest `photoTime()` in `app.js` die Aufnahmezeit (EXIF DateTimeOriginal, sonst `lastModified`); ist
+  das Foto älter als 45 min, werden Tag und Mahlzeit danach gesetzt (für Fotos, die offline gemacht wurden).
 
 ## Lokal testen (ohne HA)
 ```bash

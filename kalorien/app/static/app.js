@@ -47,8 +47,9 @@ function prettyDay(day) {
   if (day === shiftDay(t, -1)) return "Gestern";
   return new Date(day + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "short" });
 }
-function mealNow() {
-  const h = new Date().getHours() + new Date().getMinutes() / 60;
+function mealNow() { return mealAt(new Date()); }
+function mealAt(d) {
+  const h = d.getHours() + d.getMinutes() / 60;
   if (h < 10.5) return "fruehstueck";
   if (h < 14.5) return "mittag";
   if (h < 17.5) return "snack";
@@ -215,18 +216,70 @@ async function resizeImage(file, max = 1280) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+// Aufnahmezeit aus den EXIF-Daten eines JPEG lesen (DateTimeOriginal, sonst DateTime)
+async function exifDate(file) {
+  try {
+    const v = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (v.getUint16(0) !== 0xffd8) return null;
+    let off = 2;
+    while (off + 4 < v.byteLength) {
+      const marker = v.getUint16(off), len = v.getUint16(off + 2);
+      if (marker === 0xffe1 && v.getUint32(off + 4) === 0x45786966) { // "Exif"
+        const t = off + 10, le = v.getUint16(t) === 0x4949;
+        const u16 = (o) => v.getUint16(t + o, le), u32 = (o) => v.getUint32(t + o, le);
+        const readIfd = (o) => {
+          const tags = {}, n = u16(o);
+          for (let i = 0; i < n; i++) { const e = o + 2 + i * 12; tags[u16(e)] = e; }
+          return tags;
+        };
+        const str = (e) => {
+          const cnt = u32(e + 4), pos = cnt > 4 ? u32(e + 8) : e + 8;
+          let r = ""; for (let i = 0; i < cnt - 1; i++) r += String.fromCharCode(v.getUint8(t + pos + i));
+          return r;
+        };
+        const ifd0 = readIfd(u32(4));
+        let raw = null;
+        if (ifd0[0x8769]) { const ex = readIfd(u32(ifd0[0x8769] + 8)); if (ex[0x9003]) raw = str(ex[0x9003]); }
+        if (!raw && ifd0[0x0132]) raw = str(ifd0[0x0132]);
+        const m = raw && raw.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})/);
+        return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
+      }
+      if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) break;
+      off += 2 + len;
+    }
+  } catch (_) { /* keine EXIF-Daten */ }
+  return null;
+}
+
+async function photoTime(file) {
+  const now = Date.now();
+  const ok = (d) => d && !isNaN(d) && d.getTime() <= now + 5 * 60e3 && d.getTime() > now - 60 * 86400e3;
+  const ex = await exifDate(file);
+  if (ok(ex)) return ex;
+  const lm = file.lastModified ? new Date(file.lastModified) : null;
+  return ok(lm) ? lm : null;
+}
+
 for (const id of ["camInput", "galInput"]) {
   $("#" + id).addEventListener("change", async (ev) => {
     const f = ev.target.files[0]; ev.target.value = "";
     if (!f) return;
     try {
-      const blob = await resizeImage(f);
+      const [blob, taken] = await Promise.all([resizeImage(f), id === "galInput" ? photoTime(f) : null]);
       const dr = state.draft ||= newDraft();
       if (dr.preview?.startsWith("blob:")) URL.revokeObjectURL(dr.preview);
-      Object.assign(dr, { photo: blob, preview: URL.createObjectURL(blob), photoId: null, result: null });
+      Object.assign(dr, { photo: blob, preview: URL.createObjectURL(blob), photoId: null, result: null, takenAt: null });
+      // Älteres Foto aus der Galerie: Tag und Mahlzeit nach Aufnahmezeit setzen
+      if (taken && Date.now() - taken.getTime() > 45 * 60e3) {
+        Object.assign(dr, { day: localDay(taken), meal: mealAt(taken), takenAt: taken });
+      }
       renderAdd();
     } catch (_) { toast("Foto konnte nicht gelesen werden", true); }
   });
+}
+
+function takenLabel(d) {
+  return `${prettyDay(localDay(d))}, ${d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr`;
 }
 
 async function renderAdd() {
@@ -247,11 +300,15 @@ async function renderAdd() {
 
     ${dr.editId ? "" : `
     <h2>Foto</h2>
-    <div class="photo-drop" id="shoot">
-      ${dr.preview ? `<img src="${dr.preview}" alt="Foto der Mahlzeit"><button class="photo-x" id="rmPhoto" aria-label="Foto entfernen">×</button>`
-        : `<div class="cta"><div class="big">📷</div><div><b>Foto machen</b></div><div class="small muted">optional – Beschreibung reicht auch</div></div>`}
-    </div>
-    ${dr.preview ? "" : `<div class="center" style="margin-top:6px"><button class="btn ghost small" id="gallery">oder aus Galerie wählen</button></div>`}
+    ${dr.preview ? `<div class="photo-drop" id="shoot">
+        <img src="${dr.preview}" alt="Foto der Mahlzeit"><button class="photo-x" id="rmPhoto" aria-label="Foto entfernen">×</button>
+      </div>
+      ${dr.takenAt ? `<div class="taken">🕒 Aufgenommen: ${takenLabel(dr.takenAt)}<br>→ wird eingetragen als <b>${MEALS[dr.meal]} (${prettyDay(dr.day)})</b>, unten änderbar</div>` : ""}`
+    : `<div class="photo-pick">
+        <button class="pick" id="shoot"><span class="big">📷</span><b>Kamera</b><span class="small muted">jetzt fotografieren</span></button>
+        <button class="pick" id="gallery"><span class="big">🖼️</span><b>Aus Galerie</b><span class="small muted">älteres Foto wählen</span></button>
+      </div>
+      <p class="small muted center" style="margin:6px 0 0">Foto ist optional – eine Beschreibung reicht auch.</p>`}
 
     <label class="f" for="desc">Was ist das? <span class="small">(je genauer, desto besser)</span></label>
     <textarea id="desc" placeholder="z. B. Nudeln mit Tomatensoße und Parmesan">${esc(dr.description)}</textarea>
@@ -272,9 +329,12 @@ async function renderAdd() {
   view.querySelectorAll("[data-plate]").forEach((b) => (b.onclick = () => { dr.plate = b.dataset.plate; renderAdd(); }));
   view.querySelectorAll("[data-fav]").forEach((b) => (b.onclick = () => useFav(+b.dataset.fav)));
   $("#desc")?.addEventListener("input", (e) => (dr.description = e.target.value));
-  $("#shoot")?.addEventListener("click", (e) => { if (e.target.id !== "rmPhoto") $("#camInput").click(); });
+  $("#shoot")?.addEventListener("click", (e) => { if (e.target.id !== "rmPhoto") $(dr.preview ? "#galInput" : "#camInput").click(); });
   $("#gallery")?.addEventListener("click", () => $("#galInput").click());
-  $("#rmPhoto")?.addEventListener("click", () => { Object.assign(dr, { photo: null, preview: null, photoId: null }); renderAdd(); });
+  $("#rmPhoto")?.addEventListener("click", () => {
+    if (dr.takenAt) Object.assign(dr, { day: state.day, meal: mealNow() });
+    Object.assign(dr, { photo: null, preview: null, photoId: null, takenAt: null }); renderAdd();
+  });
   $("#analyze")?.addEventListener("click", () => analyze());
   $("#manual")?.addEventListener("click", () => {
     dr.result = { dish: dr.description || "", items: [], confidence: null, note: "" };
